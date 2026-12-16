@@ -59,7 +59,7 @@ examples/sassy/        the source photo and the seven scenes
 ```
 
 Ready-made downloads (the screensaver app with the big clock, and the Sassy family kit) are on the
-[Releases](../../releases) page.
+[Releases](https://github.com/kishorerabhinav/android-tv-makeover/releases) page.
 
 ## Credits
 

@@ -17,7 +17,7 @@ kit\
 
 Add a preview picture if you like (the contact sheet of all scenes), add the Clean Your TV `LICENSE` file to
 `files\` (the app is MIT-licensed), then zip the folder. Ours was 1.5 MB. Or download the ready-made **Sassy
-kit** from the [Releases](../../../releases) page and swap in your own pictures.
+kit** from the [Releases](https://github.com/kishorerabhinav/android-tv-makeover/releases) page and swap in your own pictures.
 
 ## What Install.bat does
 
