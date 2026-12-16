@@ -3,7 +3,7 @@ backup/
 disabled-by-me.txt
 restore.bat
 remote-test-log.txt
-scenes/
+/scenes/
 kit/files/*.apk
 kit/pictures/*
 !kit/pictures/.gitkeep
