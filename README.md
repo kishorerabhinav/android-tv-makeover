@@ -11,9 +11,13 @@ uninstalled: every change can be undone, and the guide checks the TV after every
 
 *Click the preview for the full 49-second intro video ([MP4](media/intro.mp4)).*
 
-| Home screen | Pet screensaver |
+| Before: the stock Google TV home | After: the new home screen |
 |---|---|
-| ![Apple TV-style home screen](images/home-screen.png) | ![Screensaver with clock and temperature](images/screensaver-on-tv.png) |
+| ![Stock Google TV home with a sponsored ad](images/before-stock-home.png) | ![Apple TV-style home screen](images/home-screen.png) |
+
+| Pet screensaver |
+|---|
+| ![Screensaver with clock and temperature](images/screensaver-on-tv.png) |
 
 ![Seven screensaver scenes made from one photo](images/sassy-scenes.jpg)
 
