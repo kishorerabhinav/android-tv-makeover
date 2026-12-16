@@ -107,6 +107,43 @@ the right side and fade out before the clock. Measured on the TCL G07: 60 fps, 0
 An on-by-default switch in the screensaver's settings turns it off. To preview a look:
 `adb shell am start -n com.gathin.photodream/.SlideshowActivity --ei fx_temp 35 --ei fx_hour 18`.
 
+### Optional: live 3D scenes
+
+A fourth patch, applied after the weather animations, swaps the pictures for real-time 3D scenes drawn on the TV's
+GPU, with your pet's cut-out standing over them:
+
+```powershell
+git apply ..\android-tv-makeover\patches\photo-screensaver-live-3d.patch
+```
+
+![The five live 3D scenes on the TV, with frame rates](../images/screensaver-live-3d.jpg)
+
+| Scene | What moves |
+|---|---|
+| Open ocean | rolling swell, sky reflections, sun or moon glitter; blue by day, gold at sunset, moonlit at night |
+| Aurora lake | aurora curtains over snowy ridges, mirrored in a rippling lake |
+| Liquid chrome | polished metal blobs merging and splitting under studio lights |
+| Deep nebula | a slow flight into glowing gas and dust, stars streaming past |
+| Silk | a satin sheet in slow waves; teal by day, wine at sunset, navy at night |
+
+Each scene runs 4 minutes and fades into the next. They are fragment shaders drawn at a reduced size and scaled
+up; each scene steps its size down by itself until it runs at 30 fps or better. On the TCL G07 (Mali-G31): ocean
+32 fps, aurora 31, chrome 36, nebula 31, silk 44.
+
+**The pet's cut-out.** Make a transparent PNG once and send it to the app as `pet.png`:
+
+```powershell
+cd android-tv-makeover\scripts
+python -c "import make_pet_scenes as m; p=m.cutout(r'..\examples\sassy\sassy-source.png','sky'); p.resize((round(p.width*900/p.height),900)).save('pet.png')"
+adb push pet.png /data/local/tmp/pet.png
+adb shell "content write --uri content://com.gathin.photodream.files/pet.png < /data/local/tmp/pet.png; rm /data/local/tmp/pet.png"
+```
+
+Use your own photo and `--mode` as in 5.1 (`'alpha'` for a PNG with transparency, `'plain'` for an even
+background). The caption under the scene is the TV's device name (5.4). The switch **Live 3D scenes** in the
+screensaver's settings turns it off and brings the pictures back. Preview one scene at an hour:
+`adb shell am start -n com.gathin.photodream/.SlideshowActivity --ei live_scene 0 --ei fx_hour 18`.
+
 ## 5.3 Build, install and send the pictures
 
 ```powershell

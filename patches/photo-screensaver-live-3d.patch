@@ -1,0 +1,1018 @@
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Live3D.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Live3D.java
+new file mode 100644
+index 0000000..4435114
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Live3D.java
+@@ -0,0 +1,297 @@
++package com.gathin.photodream;
++
++import android.content.Context;
++import android.opengl.GLES20;
++import android.opengl.GLSurfaceView;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.FloatBuffer;
++import java.util.Calendar;
++
++import javax.microedition.khronos.egl.EGLConfig;
++import javax.microedition.khronos.opengles.GL10;
++
++/**
++ * The live option: real-time 3D scenes drawn on the GPU (ocean, aurora lake, liquid chrome, nebula, silk), one
++ * after another, each faded in and out. Each scene is one fragment shader over the whole screen, drawn at a
++ * reduced size and scaled up; when frames come too slowly the size steps down, so a small TV GPU stays smooth.
++ */
++final class Live3D extends GLSurfaceView implements GLSurfaceView.Renderer {
++
++    static final class Look {
++        final int shader;
++        final String name;
++        /** Multiplies the pet's colours so it sits in the scene's light: r, g, b. */
++        final float[] tint;
++
++        Look(int shader, String name, float[] tint) {
++            this.shader = shader;
++            this.name = name;
++            this.tint = tint;
++        }
++    }
++
++    static final Look[] LOOKS = {
++        new Look(R.raw.live_ocean, "Open ocean", new float[] {1f, 0.97f, 0.94f}),
++        new Look(R.raw.live_aurora, "Aurora lake", new float[] {0.82f, 0.9f, 0.9f}),
++        new Look(R.raw.live_chrome, "Liquid chrome", new float[] {0.92f, 0.9f, 0.9f}),
++        new Look(R.raw.live_nebula, "Deep nebula", new float[] {0.86f, 0.8f, 0.95f}),
++        new Look(R.raw.live_silk, "Silk", new float[] {0.97f, 0.94f, 0.92f}),
++    };
++
++    interface Listener {
++        /** On the main thread, as a new scene starts to come in. */
++        void onLook(Look look);
++    }
++
++    static final long SCENE_MS = 4 * 60_000L;
++    private static final float FADE_S = 1.6f;
++    /** Drawing sizes to try, largest first: a 16:9 picture this many pixels high. */
++    private static final int[] HEIGHTS = {450, 360, 288};
++    private static final String TAG = "Live3D";
++
++    private final String common;
++    private final Listener listener;
++    private final int pinnedHour;
++    private FloatBuffer triangle;
++    private int program, aPos, uRes, uTime, uFade, uNight, uWarm, uNoise;
++    private int noiseTexture;
++    private int width, height;
++
++    private int index, next = -1;
++    private long sceneStart, fadeOutStart = -1;
++    private float sceneOffset;
++    private float night, warm;
++    private long lightCheckedAt;
++
++    private int size;
++    private long statsStart;
++    private int statsFrames;
++
++    /** pinnedHour: an hour to draw as (a preview), or -1 for the clock. first: the scene to start with, or -1. */
++    Live3D(Context context, int first, int pinnedHour, Listener listener) {
++        super(context);
++        this.listener = listener;
++        this.pinnedHour = pinnedHour;
++        common = raw(context, R.raw.live_common);
++        updateLight();
++        index = first >= 0 && first < LOOKS.length ? first : (night > 0.5f ? 1 : 0);
++        setEGLContextClientVersion(2);
++        setRenderer(this);
++        setRenderMode(RENDERMODE_CONTINUOUSLY);
++        applySize();
++    }
++
++    Look look() {
++        return LOOKS[index];
++    }
++
++    private void applySize() {
++        int h = HEIGHTS[size];
++        getHolder().setFixedSize(h * 16 / 9, h);
++    }
++
++    private static String raw(Context c, int id) {
++        try (InputStream in = c.getResources().openRawResource(id)) {
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            byte[] buf = new byte[4096];
++            int n;
++            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
++            return out.toString("UTF-8");
++        } catch (IOException e) {
++            return "";
++        }
++    }
++
++    /** Night 0..1 and the glow of sunrise and sunset 0..1, from the clock (or the pinned hour). */
++    private void updateLight() {
++        Calendar now = Calendar.getInstance();
++        float h = pinnedHour >= 0 ? pinnedHour + 0.5f
++                : now.get(Calendar.HOUR_OF_DAY) + now.get(Calendar.MINUTE) / 60f;
++        night = light(h)[0];
++        warm = light(h)[1];
++    }
++
++    static float[] light(float hour) {
++        float dayIn = smooth(5.5f, 7.5f, hour), dayOut = smooth(18.5f, 20.5f, hour);
++        float n = 1f - dayIn + dayOut;
++        float w = (float) (Math.exp(-Math.pow(hour - 6.8, 2) / 1.2) + Math.exp(-Math.pow(hour - 18.6, 2) / 1.2));
++        return new float[] {Math.max(0f, Math.min(1f, n)), Math.max(0f, Math.min(1f, w))};
++    }
++
++    private static float smooth(float a, float b, float x) {
++        float t = Math.max(0f, Math.min(1f, (x - a) / (b - a)));
++        return t * t * (3 - 2 * t);
++    }
++
++    @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
++        float[] v = {-1f, -1f, 3f, -1f, -1f, 3f};
++        triangle = ByteBuffer.allocateDirect(v.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
++        triangle.put(v).position(0);
++        noiseTexture = makeNoise();
++        program = 0;
++        load(index);
++    }
++
++    @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
++        width = w;
++        height = h;
++        GLES20.glViewport(0, 0, w, h);
++        statsStart = 0;
++    }
++
++    /** 256 x 256 random bytes as a repeating, filtered texture: the shaders' noise, one read each. */
++    private static int makeNoise() {
++        java.util.Random r = new java.util.Random(7);
++        ByteBuffer px = ByteBuffer.allocateDirect(256 * 256);
++        for (int i = 0; i < 256 * 256; i++) px.put((byte) r.nextInt(256));
++        px.position(0);
++        int[] t = new int[1];
++        GLES20.glGenTextures(1, t, 0);
++        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0]);
++        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
++        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, 256, 256, 0,
++                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, px);
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT);
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT);
++        return t[0];
++    }
++
++    /** Compiles a scene; on a shader the GPU refuses, tries the next one. */
++    private void load(int i) {
++        for (int tries = 0; tries < LOOKS.length; tries++) {
++            int p = build(LOOKS[i].shader);
++            if (p != 0) {
++                if (program != 0) GLES20.glDeleteProgram(program);
++                program = p;
++                aPos = GLES20.glGetAttribLocation(p, "aPos");
++                uRes = GLES20.glGetUniformLocation(p, "uRes");
++                uTime = GLES20.glGetUniformLocation(p, "uTime");
++                uFade = GLES20.glGetUniformLocation(p, "uFade");
++                uNight = GLES20.glGetUniformLocation(p, "uNight");
++                uWarm = GLES20.glGetUniformLocation(p, "uWarm");
++                uNoise = GLES20.glGetUniformLocation(p, "uNoise");
++                if (size != 0) {   // every scene starts at full size and finds its own
++                    size = 0;
++                    post(this::applySize);
++                }
++                index = i;
++                sceneStart = SystemClock.uptimeMillis();
++                sceneOffset = (float) (Math.random() * 60);
++                final Look look = LOOKS[i];
++                post(() -> listener.onLook(look));
++                return;
++            }
++            i = (i + 1) % LOOKS.length;
++        }
++    }
++
++    private int build(int shaderId) {
++        int vs = compile(GLES20.GL_VERTEX_SHADER,
++                "attribute vec2 aPos;\nvoid main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n");
++        int fs = compile(GLES20.GL_FRAGMENT_SHADER, common + "\n" + raw(getContext(), shaderId));
++        if (vs == 0 || fs == 0) return 0;
++        int p = GLES20.glCreateProgram();
++        GLES20.glAttachShader(p, vs);
++        GLES20.glAttachShader(p, fs);
++        GLES20.glLinkProgram(p);
++        GLES20.glDeleteShader(vs);
++        GLES20.glDeleteShader(fs);
++        int[] ok = new int[1];
++        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
++        if (ok[0] == 0) {
++            Log.e(TAG, "link: " + GLES20.glGetProgramInfoLog(p));
++            GLES20.glDeleteProgram(p);
++            return 0;
++        }
++        return p;
++    }
++
++    private static int compile(int type, String src) {
++        int s = GLES20.glCreateShader(type);
++        GLES20.glShaderSource(s, src);
++        GLES20.glCompileShader(s);
++        int[] ok = new int[1];
++        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
++        if (ok[0] == 0) {
++            Log.e(TAG, "compile: " + GLES20.glGetShaderInfoLog(s));
++            GLES20.glDeleteShader(s);
++            return 0;
++        }
++        return s;
++    }
++
++    @Override public void onDrawFrame(GL10 gl) {
++        long now = SystemClock.uptimeMillis();
++        if (now - lightCheckedAt > 30_000L) {
++            lightCheckedAt = now;
++            updateLight();
++        }
++        if (program == 0) {
++            GLES20.glClearColor(0f, 0f, 0f, 1f);
++            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
++            return;
++        }
++        float t = (now - sceneStart) / 1000f;
++        float fade = Math.min(1f, t / FADE_S);
++        if (fadeOutStart < 0 && now - sceneStart > SCENE_MS) {
++            fadeOutStart = now;
++            next = (index + 1) % LOOKS.length;
++        }
++        if (fadeOutStart >= 0) {
++            float out = 1f - (now - fadeOutStart) / 1000f / FADE_S;
++            if (out <= 0f) {
++                fadeOutStart = -1;
++                load(next);
++                t = 0f;
++                fade = 0f;
++            } else {
++                fade = Math.min(fade, out);
++            }
++        }
++        GLES20.glUseProgram(program);
++        GLES20.glUniform2f(uRes, width, height);
++        GLES20.glUniform1f(uTime, t + sceneOffset);
++        GLES20.glUniform1f(uFade, fade * fade * (3 - 2 * fade));
++        GLES20.glUniform1f(uNight, night);
++        GLES20.glUniform1f(uWarm, warm);
++        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, noiseTexture);
++        GLES20.glUniform1i(uNoise, 0);
++        GLES20.glEnableVertexAttribArray(aPos);
++        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, triangle);
++        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
++        watchSpeed(now);
++    }
++
++    /** Over each 3 s, when frames average slower than ~28 fps, draw smaller from then on. */
++    private void watchSpeed(long now) {
++        if (statsStart == 0) {
++            statsStart = now;
++            statsFrames = 0;
++            return;
++        }
++        statsFrames++;
++        long span = now - statsStart;
++        if (span < 3000) return;
++        float fps = statsFrames * 1000f / span;
++        statsStart = now;
++        statsFrames = 0;
++        if (fps < 28f && size < HEIGHTS.length - 1) {
++            size++;
++            Log.i(TAG, LOOKS[index].name + ": " + fps + " fps, drawing at " + HEIGHTS[size] + "p");
++            post(this::applySize);
++        } else {
++            Log.i(TAG, LOOKS[index].name + ": " + fps + " fps at " + HEIGHTS[size] + "p");
++        }
++    }
++}
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Media.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Media.java
+index 5e98e45..5a89f11 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Media.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Media.java
+@@ -14,6 +14,8 @@ import java.util.regex.Pattern;
+ final class Media {
+     static final String PICTURES = "pictures";
+     static final String SECONDS = "seconds.txt";
++    /** The pet cut out on a transparent background, shown over the live scenes. */
++    static final String PET = "pet.png";
+     static final int DEFAULT_SECONDS = 20;
+     static final int MAX_FILES = 100;
+     static final long IMAGE_MAX = 10L * 1024 * 1024;
+@@ -43,6 +45,7 @@ final class Media {
+     static String path(List<String> segments) {
+         if (segments == null) return null;
+         if (segments.size() == 1 && SECONDS.equals(segments.get(0))) return SECONDS;
++        if (segments.size() == 1 && PET.equals(segments.get(0))) return PET;
+         if (segments.size() == 2 && PICTURES.equals(segments.get(0)) && file(segments.get(1))) {
+             return PICTURES + "/" + segments.get(1);
+         }
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+index c93a435..9651ab7 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+@@ -17,6 +17,8 @@ final class Options {
+     static final String NETWORK = "network";
+     /** Animations around the pet that follow the temperature (WeatherFx); need the weather. */
+     static final String EFFECTS = "effects";
++    /** Live 3D scenes (Live3D) in place of the pictures, with the pet's cut-out (pet.png) over them. */
++    static final String LIVE = "live";
+     /** The town typed for the weather, as the geocoding named it, and where it is. */
+     static final String PLACE = "weather_place";
+     static final String LATITUDE = "weather_latitude";
+@@ -37,6 +39,7 @@ final class Options {
+     final boolean weather;
+     final boolean network;
+     final boolean effects;
++    final boolean live;
+     /** "" when no town is set: then the weather uses the TV's own location. */
+     final String place;
+     final double latitude;
+@@ -56,6 +59,7 @@ final class Options {
+         weather = p.getBoolean(WEATHER, true);
+         network = p.getBoolean(NETWORK, true);
+         effects = p.getBoolean(EFFECTS, true);
++        live = p.getBoolean(LIVE, true);
+         place = p.getString(PLACE, "");
+         latitude = p.getFloat(LATITUDE, 0f);
+         longitude = p.getFloat(LONGITUDE, 0f);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+index 4d79d35..7099aa4 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+@@ -5,7 +5,17 @@ import android.animation.ObjectAnimator;
+ import android.app.Activity;
+ import android.content.Context;
+ import android.content.SharedPreferences;
++import android.animation.ValueAnimator;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
+ import android.graphics.Color;
++import android.graphics.ColorMatrix;
++import android.graphics.ColorMatrixColorFilter;
++import android.graphics.Typeface;
++import android.provider.Settings;
++import android.view.Gravity;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.view.LayoutInflater;
+@@ -48,6 +58,11 @@ final class Scene {
+     private final TextView netLink, netDot, netInternet;
+     /** The last round trip in ms, -1 offline, null before the first check. */
+     private Integer latency;
++    private final Live3D live;
++    private final ImageView pet;
++    private TextView liveTitle;
++    private TextView liveName;
++    private ObjectAnimator petFloat;
+     private final Slides slides;
+     private final Prints prints;
+     private ExecutorService network;
+@@ -82,6 +97,19 @@ final class Scene {
+         FrameLayout stage = new FrameLayout(context);
+         root.addView(stage, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        if (options.live) {
++            Activity host = context instanceof Activity ? (Activity) context : null;
++            int first = host == null ? -1 : host.getIntent().getIntExtra("live_scene", -1);
++            int hour = host == null ? -1 : host.getIntent().getIntExtra("fx_hour", -1);
++            live = new Live3D(context, first, hour >= 0 && hour < 24 ? hour : -1, this::onLook);
++            stage.addView(live, new FrameLayout.LayoutParams(
++                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++            pet = addPet(stage);
++            addLiveCaption(stage);
++        } else {
++            live = null;
++            pet = null;
++        }
+         // Between the pictures and the clock: the animations around the pet.
+         int pinned = context instanceof Activity
+                 ? ((Activity) context).getIntent().getIntExtra("fx_temp", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+@@ -122,7 +150,12 @@ final class Scene {
+         bottomFade = overlay.findViewById(R.id.bottomFade);
+         bottomFade.setVisibility(!options.prints && (options.clock || options.weather) ? View.VISIBLE : View.GONE);
+ 
+-        if (options.prints) {
++        if (live != null) {
++            caption.setVisibility(View.GONE);
++            empty.setVisibility(View.GONE);
++            slides = null;
++            prints = null;
++        } else if (options.prints) {
+             caption.setVisibility(View.GONE);
+             prints = new Prints(context, stage, options.clock || options.weather ? bottomLine : null, empty,
+                     options.dates);
+@@ -146,6 +179,8 @@ final class Scene {
+         running = true;
+         if (slides != null) slides.start();
+         if (prints != null) prints.start();
++        if (live != null) live.onResume();
++        if (petFloat != null) petFloat.start();
+         handler.post(tick);
+         if (fx != null) fx.start();
+         if (options.weather || options.network) network = Executors.newSingleThreadExecutor();
+@@ -162,6 +197,72 @@ final class Scene {
+         network = null;
+         if (slides != null) slides.stop();
+         if (prints != null) prints.stop();
++        if (live != null) live.onPause();
++        if (petFloat != null) petFloat.cancel();
++    }
++
++    /** The pet's cut-out on the right, floating gently, if pet.png was sent; null otherwise. */
++    private ImageView addPet(FrameLayout stage) {
++        File dir = context.getExternalFilesDir(null);
++        File f = dir == null ? null : new File(dir, Media.PET);
++        if (f == null || !f.isFile()) return null;
++        BitmapFactory.Options o = new BitmapFactory.Options();
++        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
++        Bitmap b = BitmapFactory.decodeFile(f.getPath(), o);
++        if (b == null) return null;
++        int screenH = context.getResources().getDisplayMetrics().heightPixels;
++        float d = context.getResources().getDisplayMetrics().density;
++        ImageView v = new ImageView(context);
++        v.setImageBitmap(b);
++        v.setAdjustViewBounds(true);
++        v.setScaleType(ImageView.ScaleType.FIT_END);
++        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, (int) (screenH * 0.9f), Gravity.BOTTOM | Gravity.END);
++        lp.setMarginEnd((int) (56 * d));
++        lp.bottomMargin = (int) (-12 * d);
++        stage.addView(v, lp);
++        petFloat = ObjectAnimator.ofFloat(v, View.TRANSLATION_Y, 0f, -7 * d);
++        petFloat.setDuration(5200);
++        petFloat.setRepeatMode(ValueAnimator.REVERSE);
++        petFloat.setRepeatCount(ValueAnimator.INFINITE);
++        return v;
++    }
++
++    /** Bottom left: the TV's name (Settings, "Device name") over the scene's name, like the pictures' caption. */
++    private void addLiveCaption(FrameLayout stage) {
++        float d = context.getResources().getDisplayMetrics().density;
++        LinearLayout box = new LinearLayout(context);
++        box.setOrientation(LinearLayout.VERTICAL);
++        String tv = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
++        liveTitle = new TextView(context);
++        liveTitle.setText(tv == null ? "" : tv);
++        liveTitle.setVisibility(tv == null || tv.isEmpty() ? View.GONE : View.VISIBLE);
++        liveTitle.setTextColor(0xF2FFFFFF);
++        liveTitle.setTextSize(27);
++        liveTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        liveTitle.setShadowLayer(12 * d, 0, 2 * d, 0x80000000);
++        liveName = new TextView(context);
++        liveName.setTextColor(0xB3FFFFFF);
++        liveName.setTextSize(15);
++        liveName.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
++        liveName.setShadowLayer(10 * d, 0, 1 * d, 0x80000000);
++        box.addView(liveTitle);
++        box.addView(liveName);
++        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
++        lp.setMarginStart((int) (100 * d));
++        lp.bottomMargin = (int) (44 * d);
++        stage.addView(box, lp);
++    }
++
++    /** A new live scene: its name in the caption, and the pet tinted to its light. */
++    private void onLook(Live3D.Look look) {
++        if (liveName != null) liveName.setText(look.name);
++        if (pet != null) {
++            ColorMatrix m = new ColorMatrix();
++            m.setScale(look.tint[0], look.tint[1], look.tint[2], 1f);
++            pet.setColorFilter(new ColorMatrixColorFilter(m));
++        }
+     }
+ 
+     private void showBottomLine() {
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+index 8f92de9..0c4e605 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+@@ -65,6 +65,7 @@ public class SettingsActivity extends Activity {
+         weatherSwitch = toggle(Options.WEATHER, R.string.option_weather, this::weatherChanged);
+         list.addView(weatherSwitch);
+         list.addView(toggle(Options.NETWORK, R.string.option_network, null));
++        list.addView(toggle(Options.LIVE, R.string.option_live, null));
+         list.addView(toggle(Options.EFFECTS, R.string.option_effects, null));
+ 
+         // A TV has no GPS, and Google's network location needs its own consent, so a typed town is the
+@@ -157,7 +158,7 @@ public class SettingsActivity extends Activity {
+         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+         s.setPadding(dp(8), dp(12), dp(8), dp(12));
+         s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION) || key.equals(Options.CLOCK) || key.equals(Options.WEATHER)
+-                || key.equals(Options.NETWORK) || key.equals(Options.EFFECTS)));
++                || key.equals(Options.NETWORK) || key.equals(Options.EFFECTS) || key.equals(Options.LIVE)));
+         s.setOnCheckedChangeListener((button, value) -> {
+             preferences.edit().putBoolean(key, value).apply();
+             if (changed != null) changed.on(value);
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_aurora.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_aurora.glsl
+new file mode 100644
+index 0000000..234396d
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_aurora.glsl
+@@ -0,0 +1,80 @@
++// Aurora lake: curtains of aurora over snowy ridges, mirrored in a still lake, under a starry sky. Always night.
++
++// Sharp peaks: ridged noise, two octaves.
++float ridge(float x, float seed) {
++    float a = 1.0 - abs(noise(vec2(x, seed)) * 2.0 - 1.0);
++    float b = 1.0 - abs(noise(vec2(x * 2.3, seed + 5.0)) * 2.0 - 1.0);
++    return a * a * 0.7 + b * b * 0.3;
++}
++
++vec3 aurora(vec3 rd) {
++    vec3 acc = vec3(0.0);
++    if (rd.y < 0.01) return acc;
++    for (int i = 0; i < 9; i++) {
++        float fi = float(i) * 1.55;
++        float h = 1.0 + fi * 0.075;
++        float t = h / rd.y;
++        vec2 p = rd.xz * t * 0.18 + vec2(uTime * 0.012, uTime * 0.004);
++        vec2 wq = p * 0.7 + vec2(0.0, uTime * 0.02);
++        float warp = (noise(wq) + 0.5 * noise(wq * 2.1)) * 2.0;
++        float band = 1.0 - abs(sin(p.x * 1.2 + warp + p.y * 0.4));
++        band = pow(band, 7.0);
++        float body = smoothstep(0.25, 0.75, noise(p * 1.7 + uTime * 0.03));
++        float k = band * body * (1.0 - fi / 14.0) / (1.0 + t * 0.04);
++        vec3 c = mix(vec3(0.15, 1.0, 0.45), vec3(0.55, 0.2, 0.95), smoothstep(4.0, 13.0, fi));
++        acc += c * k;
++    }
++    return acc * 0.32 * smoothstep(0.06, 0.3, rd.y);
++}
++
++vec3 sky(vec3 rd) {
++    float y = max(rd.y, 0.0);
++    vec3 c = mix(vec3(0.02, 0.04, 0.07), vec3(0.003, 0.006, 0.02), pow(y, 0.5));
++    vec2 sp = rd.xz / (rd.y + 0.25) * 85.0;
++    float h = hash12(floor(sp));
++    c += step(0.9955, h) * (0.55 + 0.45 * sin(uTime * 2.5 + h * 60.0)) * smoothstep(0.03, 0.25, y) * 0.9;
++    float milky = smoothstep(0.45, 0.8, noise(rd.xz / (rd.y + 0.4) * 2.0 + 3.0)) * smoothstep(0.1, 0.5, y);
++    c += vec3(0.05, 0.05, 0.08) * milky;
++    return c + aurora(rd);
++}
++
++// What the eye sees above the water line along rd: sky, the far ridge, the near ridge.
++vec3 above(vec3 rd, float glow) {
++    float ang = rd.x / rd.z;
++    float far = 0.02 + 0.17 * ridge(ang * 4.0 + uTime * 0.003, 3.0);
++    float near = 0.005 + 0.08 * ridge(ang * 7.0 + uTime * 0.006 + 10.0, 7.0);
++    vec3 c = sky(rd);
++    if (rd.y < far) {
++        // Snow near the peaks catching the aurora's green, rock and shade below.
++        float snow = smoothstep(far - 0.06, far - 0.01, rd.y) * (0.6 + 0.4 * noise(vec2(ang * 40.0, rd.y * 60.0)));
++        vec3 rock = vec3(0.012, 0.02, 0.035);
++        vec3 lit = vec3(0.09, 0.13, 0.17) + vec3(0.04, 0.16, 0.08) * glow;
++        c = mix(rock, lit, snow);
++    }
++    if (rd.y < near) {
++        float edge = smoothstep(near - 0.015, near, rd.y);
++        c = mix(vec3(0.003, 0.005, 0.008), vec3(0.02, 0.04, 0.045), edge * 0.5);
++    }
++    return c;
++}
++
++void main() {
++    vec2 uv = centred();
++    vec3 rd = normalize(vec3(uv.x, uv.y + 0.07, 1.25));
++    float glow = 0.6 + 0.4 * sin(uTime * 0.21);
++    vec3 col;
++    if (rd.y >= 0.0) {
++        col = above(rd, glow);
++    } else {
++        // The lake: a slightly rippled mirror, darker, with Fresnel.
++        vec3 m = vec3(rd.x, -rd.y, rd.z);
++        float dist = 1.0 / max(-rd.y, 0.004);
++        vec2 wp = vec2(rd.x * dist, dist) * 0.6;
++        float rip = noise(wp + vec2(0.0, uTime * 0.4)) - 0.5;
++        m.x += rip * 0.012;
++        m.y += rip * 0.006;
++        float fres = 0.25 + 0.75 * pow(1.0 - min(-rd.y * 4.0, 1.0), 4.0);
++        col = above(normalize(m), glow) * fres * 0.8 + vec3(0.002, 0.004, 0.006);
++    }
++    gl_FragColor = finish(col * 1.2);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_chrome.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_chrome.glsl
+new file mode 100644
+index 0000000..0d300a3
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_chrome.glsl
+@@ -0,0 +1,80 @@
++// Liquid chrome: blobs of polished metal that merge and part, ray-marched, lit by a studio of soft boxes,
++// with a thin-film sheen on the grazing edges.
++
++float smin(float a, float b, float k) {
++    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
++    return mix(b, a, h) - k * h * (1.0 - h);
++}
++
++float map(vec3 p) {
++    float t = uTime * 0.45;
++    float d = length(p - vec3(sin(t * 0.9) * 1.1, cos(t * 0.7) * 0.55, sin(t * 0.5) * 0.6)) - 0.85;
++    d = smin(d, length(p - vec3(cos(t * 0.8 + 1.0) * 1.3, sin(t * 1.1) * 0.7, cos(t * 0.6) * 0.5)) - 0.62, 0.7);
++    d = smin(d, length(p - vec3(sin(t * 1.3 + 2.0) * 0.9, sin(t * 0.6 + 1.0) * 0.9, cos(t * 0.9 + 2.0) * 0.7)) - 0.55, 0.7);
++    d = smin(d, length(p - vec3(cos(t * 0.5 + 4.0) * 1.5, cos(t * 0.9 + 3.0) * 0.45, sin(t * 0.7 + 1.0) * 0.4)) - 0.45, 0.6);
++    d = smin(d, length(p - vec3(sin(t * 0.7 + 5.0) * 0.5, cos(t * 1.2 + 5.0) * 1.0, sin(t * 1.1) * 0.3)) - 0.4, 0.6);
++    return d;
++}
++
++vec3 normalAt(vec3 p) {
++    vec2 k = vec2(1.0, -1.0) * 0.003;
++    return normalize(k.xyy * map(p + k.xyy) + k.yyx * map(p + k.yyx) + k.yxy * map(p + k.yxy) + k.xxx * map(p + k.xxx));
++}
++
++// The studio: a big soft box above, two strip lights, a warm bounce below, a cool fill from the left.
++vec3 studio(vec3 r) {
++    vec3 c = vec3(0.012, 0.012, 0.016);
++    c += vec3(3.2, 3.1, 3.0) * smoothstep(0.55, 0.8, r.y) * smoothstep(0.9, 0.4, abs(r.x));
++    c += vec3(2.2, 2.25, 2.4) * exp(-pow((r.x - 0.72) * 9.0, 2.0)) * smoothstep(-0.4, 0.3, r.y);
++    c += vec3(1.4, 1.5, 1.7) * exp(-pow((r.x + 0.85) * 12.0, 2.0)) * smoothstep(-0.2, 0.5, r.y);
++    c += vec3(1.2, 0.5, 0.2) * pow(max(-r.y, 0.0), 2.0) * 0.9;
++    c += vec3(0.15, 0.3, 0.7) * pow(max(-r.x, 0.0), 3.0) * 0.6;
++    return c;
++}
++
++vec3 background(vec2 uv) {
++    vec3 c = mix(vec3(0.025, 0.02, 0.035), vec3(0.06, 0.045, 0.07), smoothstep(-0.5, 0.5, uv.y));
++    // A soft pool of light on the floor under the metal, and its shadow.
++    float pool = exp(-pow(length((uv - vec2(-0.02, -0.44)) * vec2(1.0, 3.5)), 2.0) * 3.0);
++    c += vec3(0.09, 0.075, 0.07) * pool;
++    float shadow = exp(-pow(length((uv - vec2(-0.02, -0.39)) * vec2(1.8, 8.0)), 2.0) * 2.0);
++    c *= 1.0 - 0.6 * shadow;
++    return c;
++}
++
++void main() {
++    vec2 uv = centred();
++    vec3 ro = vec3(0.1, 0.55, -7.4);
++    vec3 rd = normalize(vec3(uv.x, uv.y, 1.75));
++    vec3 col = background(uv);
++    // Only march rays that meet the sphere the blobs live in.
++    float b = dot(ro, rd);
++    float c = dot(ro, ro) - 2.7 * 2.7;
++    float disc = b * b - c;
++    if (disc > 0.0) {
++        float t = -b - sqrt(disc);
++        float tEnd = -b + sqrt(disc);
++        bool hit = false;
++        for (int i = 0; i < 44; i++) {
++            float d = map(ro + rd * t);
++            if (d < 0.002) { hit = true; break; }
++            t += d;
++            if (t > tEnd) break;
++        }
++        if (hit) {
++            vec3 p = ro + rd * t;
++            vec3 n = normalAt(p);
++            vec3 r = reflect(rd, n);
++            float ndv = max(dot(n, -rd), 0.0);
++            float fres = 0.6 + 0.4 * pow(1.0 - ndv, 5.0);
++            float ao = clamp(map(p + n * 0.25) / 0.25, 0.0, 1.0);
++            ao = 0.35 + 0.65 * ao;
++            vec3 metal = vec3(0.97, 0.95, 0.93);
++            vec3 film = 0.5 + 0.5 * cos(6.2832 * (pow(1.0 - ndv, 1.5) * 1.3 + vec3(0.0, 0.33, 0.67)));
++            metal = mix(metal, film, 0.22 * pow(1.0 - ndv, 2.0));
++            col = studio(r) * metal * fres * ao;
++            col += vec3(0.02) * ao;
++        }
++    }
++    gl_FragColor = finish(col);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_common.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_common.glsl
+new file mode 100644
+index 0000000..68d11e1
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_common.glsl
+@@ -0,0 +1,58 @@
++// Shared by every live scene; Live3D puts it in front of each scene's shader.
++#ifdef GL_FRAGMENT_PRECISION_HIGH
++precision highp float;
++#else
++precision mediump float;
++#endif
++
++uniform vec2 uRes;      // the size drawn at, in pixels (scaled up to the screen)
++uniform float uTime;    // seconds since this scene came in
++uniform float uFade;    // 0 black .. 1 shown
++uniform float uNight;   // 0 day .. 1 night
++uniform float uWarm;    // 0 .. 1 near sunrise and sunset
++uniform sampler2D uNoise; // 256 x 256 random values, repeating, filtered
++
++float hash12(vec2 p) {
++    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
++    p3 += dot(p3, p3.yzx + 33.33);
++    return fract((p3.x + p3.y) * p3.z);
++}
++
++// Smooth value noise in one texture read: the filtered lookup does the blend, the smoothstep remap rounds it.
++float noise(vec2 p) {
++    vec2 i = floor(p);
++    vec2 f = fract(p);
++    f = f * f * (3.0 - 2.0 * f);
++    return texture2D(uNoise, (i + f + 0.5) / 256.0).x;
++}
++
++float fbm4(vec2 p) {
++    float v = 0.0;
++    float a = 0.5;
++    mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
++    for (int i = 0; i < 4; i++) {
++        v += a * noise(p);
++        p = m * p;
++        a *= 0.5;
++    }
++    return v;
++}
++
++// Centred coordinates: y from -0.5 to 0.5, x scaled by the aspect ratio.
++vec2 centred() {
++    return (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
++}
++
++// Linear light in, display colour out: filmic tone map, the clock's corner kept dark, vignette, dither, fade.
++vec4 finish(vec3 col) {
++    col = max(col, 0.0);
++    col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
++    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
++    vec2 uv = gl_FragCoord.xy / uRes;
++    float corner = smoothstep(0.85, 0.0, length((uv - vec2(0.0, 1.0)) * vec2(1.35, 1.5)));
++    col *= 1.0 - 0.55 * corner;
++    float v = smoothstep(1.3, 0.35, length((uv - 0.5) * vec2(1.0, 1.25)));
++    col *= mix(0.6, 1.0, v);
++    col += (hash12(gl_FragCoord.xy + fract(uTime * 7.0) * 61.0) - 0.5) / 160.0;
++    return vec4(col * uFade, 1.0);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_nebula.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_nebula.glsl
+new file mode 100644
+index 0000000..20ff48e
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_nebula.glsl
+@@ -0,0 +1,50 @@
++// Deep nebula: a slow flight into glowing gas with dark dust lanes, three depths of stars rushing past.
++
++vec3 gas(vec2 p, float layer) {
++    vec2 q = p + vec2(noise(p * 0.8 + layer * 7.1), noise(p * 0.8 + 3.3 + layer * 2.7)) * 1.6;
++    float d = fbm4(q * 1.3);
++    float dust = smoothstep(0.45, 0.68, noise(q * 2.1 + 11.0) * 0.7 + noise(q * 4.3) * 0.3);
++    vec3 c1 = mix(vec3(0.9, 0.18, 0.55), vec3(0.15, 0.55, 0.95), layer * 0.5);
++    vec3 c2 = mix(vec3(1.0, 0.65, 0.3), vec3(0.3, 0.95, 0.85), layer * 0.5);
++    vec3 c = mix(c1, c2, smoothstep(0.45, 0.8, d));
++    return c * pow(smoothstep(0.3, 0.85, d), 1.6) * (1.0 - 0.75 * dust);
++}
++
++float stars(vec2 p, float density) {
++    vec2 cell = floor(p);
++    vec2 f = fract(p) - 0.5;
++    float h = hash12(cell);
++    vec2 off = vec2(hash12(cell + 1.7), hash12(cell + 9.2)) - 0.5;
++    float d = length(f - off * 0.7);
++    float on = step(1.0 - density, h);
++    return on * smoothstep(0.08, 0.0, d) * (0.6 + 0.4 * sin(uTime * 2.0 + h * 40.0));
++}
++
++void main() {
++    vec2 uv = centred();
++    float a = uTime * 0.008;
++    mat2 rot = mat2(cos(a), -sin(a), sin(a), cos(a));
++    vec2 p = rot * uv;
++    vec3 col = vec3(0.004, 0.003, 0.01);
++    // Three layers of gas, each flying from far to near and fading at both ends.
++    for (int i = 0; i < 3; i++) {
++        float fi = float(i);
++        float z = fract(uTime * 0.012 + fi / 3.0);
++        float scale = mix(3.2, 0.7, z);
++        float w = smoothstep(0.0, 0.25, z) * smoothstep(1.0, 0.7, z);
++        col += gas(p * scale + fi * 4.0, fi) * w * 0.45;
++    }
++    // A bright core off to the left.
++    vec2 core = uv - vec2(-0.35, 0.08);
++    col += vec3(1.0, 0.7, 0.85) * exp(-dot(core, core) * 9.0) * 0.35;
++    col += vec3(1.0, 0.9, 0.95) * exp(-dot(core, core) * 90.0) * 0.5;
++    // Stars at three depths, streaming outwards from the centre.
++    for (int i = 0; i < 3; i++) {
++        float fi = float(i);
++        float z = fract(uTime * (0.02 + fi * 0.012) + fi * 0.37);
++        float scale = mix(60.0, 12.0, z);
++        float s = stars(p * scale + fi * 17.0, 0.12);
++        col += vec3(0.9, 0.92, 1.0) * s * smoothstep(0.0, 0.3, z) * (0.5 + fi * 0.35);
++    }
++    gl_FragColor = finish(col * 0.75);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_ocean.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_ocean.glsl
+new file mode 100644
+index 0000000..e769e8d
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_ocean.glsl
+@@ -0,0 +1,96 @@
++// Open ocean: a ray-marched swell with sharp crests, Fresnel sky reflection, sun or moon glitter and spray,
++// lit by the time of day.
++
++vec3 sunDir() {
++    float e = mix(0.14, 0.035, max(uWarm, uNight));
++    return normalize(vec3(0.32, e, 1.0));
++}
++
++vec3 sunColour() {
++    return mix(mix(vec3(1.7, 1.5, 1.25), vec3(2.4, 0.95, 0.38), uWarm), vec3(0.55, 0.65, 0.9), uNight);
++}
++
++vec3 sky(vec3 d, bool clouds) {
++    vec3 sd = sunDir();
++    float y = max(d.y, 0.0);
++    vec3 zen = mix(mix(vec3(0.08, 0.22, 0.6), vec3(0.16, 0.12, 0.34), uWarm), vec3(0.004, 0.008, 0.025), uNight);
++    vec3 hor = mix(mix(vec3(0.42, 0.56, 0.75), vec3(1.0, 0.42, 0.2), uWarm), vec3(0.03, 0.05, 0.1), uNight);
++    vec3 c = mix(hor, zen, pow(y, 0.42));
++    float s = max(dot(d, sd), 0.0);
++    vec3 sc = sunColour();
++    c += sc * (pow(s, 6.0) * 0.22 + pow(s, 60.0) * 0.45);
++    c += sc * smoothstep(0.9992, 0.9996, s) * mix(7.0, 3.0, uNight);
++    // Thin high cloud, catching the light.
++    vec2 cp = d.xz / (d.y + 0.08) * 0.9 + vec2(uTime * 0.01, 0.0);
++    float cl = clouds ? smoothstep(0.5, 0.85, fbm4(cp)) * smoothstep(0.0, 0.25, d.y) : 0.0;
++    c = mix(c, hor * 1.1 + sc * 0.15 * pow(s, 3.0), cl * 0.55);
++    // Stars at night, twinkling.
++    if (uNight > 0.01 && d.y > 0.0) {
++        vec2 sp = d.xz / (d.y + 0.2) * 70.0;
++        float h = hash12(floor(sp));
++        float star = step(0.996, h) * (0.6 + 0.4 * sin(uTime * 3.0 + h * 50.0));
++        c += star * uNight * smoothstep(0.02, 0.3, d.y) * (1.0 - cl);
++    }
++    return c;
++}
++
++float crest(vec2 p, vec2 d, float k, float w, float a) {
++    float x = dot(p, d) * k - uTime * w;
++    float s = sin(0.5 * x + 0.3 * sin(x));
++    float c = 1.0 - sqrt(s * s + 0.015);
++    return a * c * c;
++}
++
++float seaCoarse(vec2 p) {
++    float h = crest(p, vec2(0.196, 0.981), 0.16, 0.85, 0.95);
++    h += crest(p, vec2(-0.514, 0.857), 0.27, 1.1, 0.5);
++    h += crest(p, vec2(0.832, 0.555), 0.45, 1.45, 0.24);
++    h += crest(p, vec2(-0.287, 0.958), 0.85, 2.0, 0.1);
++    return h;
++}
++
++float seaFine(vec2 p) {
++    float h = seaCoarse(p);
++    h += crest(p, vec2(0.6, -0.8), 1.6, 2.8, 0.045);
++    h += crest(p, vec2(0.97, 0.243), 2.9, 3.6, 0.02);
++    return h;
++}
++
++void main() {
++    vec2 uv = centred();
++    float bob = sin(uTime * 0.35) * 0.06;
++    vec3 ro = vec3(0.0, 3.0 + bob, uTime * 1.6);
++    vec3 rd = normalize(vec3(uv.x, uv.y - 0.1 + bob * 0.2, 1.45));
++    vec3 col;
++    if (rd.y >= -0.002) {
++        col = sky(rd, true);
++    } else {
++        // From the mean water level, a few steps onto the waves: cheap, and enough parallax at this angle.
++        float hit = (ro.y - 0.6) / -rd.y;
++        for (int i = 0; i < 3; i++) {
++            vec3 q = ro + rd * hit;
++            hit = (ro.y - seaCoarse(q.xz)) / -rd.y;
++        }
++        hit = min(hit, 420.0);
++        vec3 p = ro + rd * hit;
++        float e = 0.02 + hit * 0.0025;
++        float h0 = seaFine(p.xz);
++        vec3 n = normalize(vec3(h0 - seaFine(p.xz + vec2(e, 0.0)), e, h0 - seaFine(p.xz + vec2(0.0, e))));
++        n = normalize(mix(n, vec3(0.0, 1.0, 0.0), smoothstep(30.0, 380.0, hit) * 0.75));
++        float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
++        vec3 r = reflect(rd, n);
++        r.y = abs(r.y);
++        vec3 refl = sky(r, false);
++        vec3 deep = mix(mix(vec3(0.0, 0.03, 0.065), vec3(0.025, 0.02, 0.05), uWarm), vec3(0.002, 0.005, 0.012), uNight);
++        vec3 sss = mix(vec3(0.0, 0.32, 0.3), vec3(0.3, 0.2, 0.12), uWarm) * (1.0 - 0.85 * uNight);
++        float back = pow(max(dot(sunDir(), -rd) * 0.5 + 0.5, 0.0), 2.0);
++        vec3 water = deep + sss * pow(max(h0 - 0.55, 0.0), 2.0) * 0.45 * (0.4 + back);
++        col = mix(water, refl * 0.85, min(fres, 0.65));
++        col += sunColour() * pow(max(dot(r, sunDir()), 0.0), 260.0) * 5.0;
++        float foam = smoothstep(1.25, 1.6, h0) * (0.7 + 0.3 * noise(p.xz * 3.0 + uTime));
++        col += vec3(0.9, 0.92, 0.95) * foam * 0.22 * (1.0 - 0.75 * uNight) * (1.0 - smoothstep(60.0, 200.0, hit));
++        vec3 haze = sky(normalize(vec3(rd.x, 0.02, rd.z)), false);
++        col = mix(col, haze, 1.0 - exp(-hit * 0.0032));
++    }
++    gl_FragColor = finish(col);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/raw/live_silk.glsl b/addons/photo-screensaver/app/src/main/res/raw/live_silk.glsl
+new file mode 100644
+index 0000000..7193b2a
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/raw/live_silk.glsl
+@@ -0,0 +1,41 @@
++// Silk: a sheet of satin rolling in slow waves, with a soft key light, sheen and shadowed folds. Its colours follow
++// the time of day: deep teal and pearl by day, wine and champagne at sunrise and sunset, navy and silver at night.
++
++float sheet(vec2 p) {
++    float t = uTime;
++    float h = 0.38 * sin(p.x * 2.1 + t * 0.32 + sin(p.y * 1.6 + t * 0.21) * 1.5);
++    h += 0.22 * sin(p.y * 2.9 - t * 0.26 + p.x * 1.2);
++    h += 0.09 * sin((p.x + p.y) * 5.3 + t * 0.45);
++    return h;
++}
++
++void main() {
++    vec2 uv = centred();
++    vec2 p = uv * 3.0 + vec2(uTime * 0.02, 0.0);
++    float e = 0.004;
++    float h = sheet(p);
++    float hx = sheet(p + vec2(e, 0.0)) - h;
++    float hy = sheet(p + vec2(0.0, e)) - h;
++    vec3 n = normalize(vec3(-hx / e * 0.65, -hy / e * 0.65, 1.0));
++    vec3 l = normalize(vec3(-0.45, 0.65, 0.75));
++    vec3 v = vec3(0.0, 0.0, 1.0);
++    vec3 hv = normalize(l + v);
++    float diff = max(dot(n, l), 0.0);
++    float spec = pow(max(dot(n, hv), 0.0), 55.0);
++    float sheen = pow(max(dot(n, hv), 0.0), 12.0);
++    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
++    float fold = smoothstep(-0.7, 0.55, h);
++
++    vec3 baseDay = vec3(0.0, 0.07, 0.085), hiDay = vec3(0.55, 0.85, 0.82);
++    vec3 baseWarm = vec3(0.16, 0.02, 0.05), hiWarm = vec3(1.1, 0.72, 0.52);
++    vec3 baseNight = vec3(0.01, 0.015, 0.06), hiNight = vec3(0.55, 0.62, 0.85);
++    vec3 base = mix(mix(baseDay, baseWarm, uWarm), baseNight, uNight);
++    vec3 hi = mix(mix(hiDay, hiWarm, uWarm), hiNight, uNight);
++
++    vec3 col = base * (0.35 + 0.65 * fold);
++    col += hi * diff * 0.28 * fold;
++    col += hi * sheen * 0.55 * fold;
++    col += vec3(1.0, 0.97, 0.94) * spec * 0.6;
++    col += hi * rim * 0.12;
++    gl_FragColor = finish(col * 0.95);
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/values/strings.xml b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+index 5a1c984..f8e68af 100644
+--- a/addons/photo-screensaver/app/src/main/res/values/strings.xml
++++ b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+@@ -13,6 +13,7 @@
+     <string name="option_shuffle">Shuffle: a new random order every round</string>
+     <string name="option_prints">Three prints instead of full screen (no clips)</string>
+     <string name="option_sky">Sky that follows the time of day behind the prints</string>
++    <string name="option_live">Live 3D scenes (ocean, aurora, liquid chrome, nebula, silk) with the pet cut-out, in place of the pictures</string>
+     <string name="option_effects">Animate around the pet with the temperature (snow, leaves, fireflies, sun, embers)</string>
+     <string name="option_network">Show the Wi-Fi and internet status (signal, speed, latency)</string>
+     <string name="option_weather">Show the weather (needs a town or the TV\'s location)</string>
+diff --git a/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/Live3DTest.java b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/Live3DTest.java
+new file mode 100644
+index 0000000..0d28c04
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/Live3DTest.java
+@@ -0,0 +1,22 @@
++package com.gathin.photodream;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++public class Live3DTest {
++    @Test public void nightAndGlowFollowTheHour() {
++        assertEquals(1f, Live3D.light(2f)[0], 0.01f);     // night
++        assertEquals(0f, Live3D.light(13f)[0], 0.01f);    // midday
++        assertEquals(1f, Live3D.light(22f)[0], 0.01f);
++        assertTrue(Live3D.light(18.6f)[1] > 0.9f);        // sunset glow
++        assertTrue(Live3D.light(6.8f)[1] > 0.9f);         // sunrise glow
++        assertTrue(Live3D.light(13f)[1] < 0.05f);
++    }
++
++    @Test public void everyLookHasAName() {
++        for (Live3D.Look l : Live3D.LOOKS) assertTrue(l.name.length() > 0);
++        assertEquals(5, Live3D.LOOKS.length);
++    }
++}
+diff --git a/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/MediaTest.java b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/MediaTest.java
+index 4b63587..7b3c3f8 100644
+--- a/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/MediaTest.java
++++ b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/MediaTest.java
+@@ -23,6 +23,8 @@ public class MediaTest {
+         assertEquals("pictures/sea.jpg", Media.path(Arrays.asList("pictures", "sea.jpg")));
+         assertEquals("pictures/Sea_2.MP4", Media.path(Arrays.asList("pictures", "Sea_2.MP4")));
+         assertEquals("seconds.txt", Media.path(Collections.singletonList("seconds.txt")));
++        assertEquals("pet.png", Media.path(Collections.singletonList("pet.png")));
++        assertNull(Media.path(Collections.singletonList("other.png")));
+         assertNull(Media.path(Arrays.asList("pictures", "..")));
+         assertNull(Media.path(Arrays.asList("pictures", ".jpg")));
+         assertNull(Media.path(Arrays.asList("pictures", "sea.mkv")));
