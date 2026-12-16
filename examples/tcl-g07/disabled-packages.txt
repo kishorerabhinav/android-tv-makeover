@@ -1,0 +1,14 @@
+com.tcl.guard
+com.tcl.useragreement
+com.google.android.feedback
+com.tcl.esticker
+com.tcl.notereminder
+com.google.android.partnersetup
+com.google.android.onetimeinitializer
+android.autoinstalls.config.google.gtvpai
+com.google.android.syncadapters.calendar
+com.tcl.waterfall.overseas
+com.tcl.dashboard
+com.tcl.messagebox
+com.tcl.tv.tclhome_passive
+com.tcl.usercenter

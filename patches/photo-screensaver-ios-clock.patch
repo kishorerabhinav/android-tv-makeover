@@ -1,0 +1,202 @@
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+index 1b3fffa..36c3a37 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+@@ -42,12 +42,12 @@ final class Options {
+     final boolean shuffle;
+ 
+     Options(SharedPreferences p, File dir) {
+-        clock = p.getBoolean(CLOCK, false);
++        clock = p.getBoolean(CLOCK, true);
+         clockFades = p.getBoolean(CLOCK_FADES, false);
+         dates = p.getBoolean(DATES, false);
+         sky = p.getBoolean(SKY, false);
+         prints = p.getBoolean(PRINTS, false);
+-        weather = p.getBoolean(WEATHER, false);
++        weather = p.getBoolean(WEATHER, true);
+         place = p.getString(PLACE, "");
+         latitude = p.getFloat(LATITUDE, 0f);
+         longitude = p.getFloat(LONGITUDE, 0f);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+index 0039a37..f8d76e3 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+@@ -154,7 +154,7 @@ public class SettingsActivity extends Activity {
+         s.setText(label);
+         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+         s.setPadding(dp(8), dp(12), dp(8), dp(12));
+-        s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION)));
++        s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION) || key.equals(Options.CLOCK) || key.equals(Options.WEATHER)));
+         s.setOnCheckedChangeListener((button, value) -> {
+             preferences.edit().putBoolean(key, value).apply();
+             if (changed != null) changed.on(value);
+@@ -293,7 +293,7 @@ public class SettingsActivity extends Activity {
+ 
+     private void updateWeatherStatus() {
+         updatePlaceButton();
+-        boolean on = preferences.getBoolean(Options.WEATHER, false);
++        boolean on = preferences.getBoolean(Options.WEATHER, true);
+         String place = preferences.getString(Options.PLACE, "");
+         if (placeMessage != null || (on && !place.isEmpty())) {
+             weatherStatus.setText(placeMessage != null ? placeMessage : getString(R.string.weather_for_place, place));
+diff --git a/addons/photo-screensaver/app/src/main/res/layout/overlay.xml b/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
+index 0050e09..09fe51d 100644
+--- a/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
++++ b/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
+@@ -9,8 +9,10 @@
+     <View
+         android:id="@+id/bottomFade"
+         android:layout_width="match_parent"
+-        android:layout_height="220dp"
+-        android:layout_gravity="bottom"
++        android:layout_height="260dp"
++        android:layout_gravity="top"
++        android:rotation="180"
++        android:alpha="0.6"
+         android:background="@drawable/bottom_fade" />
+ 
+     <TextView
+@@ -60,71 +62,76 @@
+             android:fontFamily="monospace" />
+     </LinearLayout>
+ 
+-    <!-- Moved a little every minute so it does not burn in. -->
++    <!-- iOS lock-screen style, top left: date and temperature, then a large time. Moved a little every minute
++         so it does not burn in. -->
+     <LinearLayout
+         android:id="@+id/bottomLine"
+-        android:layout_width="match_parent"
++        android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+-        android:layout_gravity="bottom"
+-        android:layout_marginStart="72dp"
+-        android:layout_marginEnd="72dp"
+-        android:layout_marginBottom="40dp"
+-        android:baselineAligned="true"
+-        android:orientation="horizontal">
+-
+-        <TextClock
+-            android:id="@+id/time"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:format12Hour="h:mm"
+-            android:format24Hour="HH:mm"
+-            android:textColor="#F2FFFFFF"
+-            android:textSize="56sp"
+-            android:fontFamily="sans-serif-light"
+-            android:includeFontPadding="false"
+-            android:shadowColor="#99000000"
+-            android:shadowRadius="6" />
++        android:layout_gravity="top|start"
++        android:layout_marginStart="58dp"
++        android:layout_marginTop="46dp"
++        android:orientation="vertical">
+ 
+-        <TextClock
+-            android:id="@+id/ampm"
++        <LinearLayout
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+             android:layout_marginStart="6dp"
+-            android:format12Hour="a"
+-            android:format24Hour=""
+-            android:textAllCaps="true"
+-            android:textColor="#B3FFFFFF"
+-            android:textSize="16sp"
+-            android:shadowColor="#99000000"
+-            android:shadowRadius="6" />
++            android:baselineAligned="true"
++            android:orientation="horizontal">
+ 
+-        <TextClock
+-            android:id="@+id/date"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_marginStart="22dp"
+-            android:format12Hour="@string/date_format"
+-            android:format24Hour="@string/date_format"
+-            android:letterSpacing="0.14"
+-            android:textAllCaps="true"
+-            android:textColor="#B3FFFFFF"
+-            android:textSize="16sp"
+-            android:shadowColor="#99000000"
+-            android:shadowRadius="6" />
++            <TextClock
++                android:id="@+id/date"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:format12Hour="@string/date_format"
++                android:format24Hour="@string/date_format"
++                android:textColor="#E6FFFFFF"
++                android:textSize="19sp"
++                android:fontFamily="sans-serif-medium"
++                android:shadowColor="#80000000"
++                android:shadowRadius="10" />
+ 
+-        <Space
+-            android:layout_width="0dp"
+-            android:layout_height="1dp"
+-            android:layout_weight="1" />
++            <TextView
++                android:id="@+id/weather"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="16dp"
++                android:textColor="#E6FFFFFF"
++                android:textSize="19sp"
++                android:fontFamily="sans-serif-medium"
++                android:shadowColor="#80000000"
++                android:shadowRadius="10" />
++        </LinearLayout>
+ 
+-        <TextView
+-            android:id="@+id/weather"
++        <LinearLayout
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+-            android:textColor="#F2FFFFFF"
+-            android:textSize="32sp"
+-            android:fontFamily="sans-serif-light"
+-            android:shadowColor="#99000000"
+-            android:shadowRadius="6" />
++            android:layout_marginTop="-8dp"
++            android:baselineAligned="true"
++            android:orientation="horizontal">
++
++            <TextClock
++                android:id="@+id/time"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:format12Hour="h:mm"
++                android:format24Hour="h:mm"
++                android:textColor="#F7FFFFFF"
++                android:textSize="128sp"
++                android:fontFamily="sans-serif-medium"
++                android:letterSpacing="-0.02"
++                android:includeFontPadding="false"
++                android:shadowColor="#66000000"
++                android:shadowRadius="18" />
++
++            <TextClock
++                android:id="@+id/ampm"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:format12Hour=""
++                android:format24Hour=""
++                android:textSize="1sp" />
++        </LinearLayout>
+     </LinearLayout>
+ </FrameLayout>
+diff --git a/addons/photo-screensaver/app/src/main/res/values/strings.xml b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+index b2bdd59..3a7fdda 100644
+--- a/addons/photo-screensaver/app/src/main/res/values/strings.xml
++++ b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+@@ -2,7 +2,7 @@
+ <resources>
+     <string name="app_name">Photo screensaver</string>
+     <string name="dream_name">Photos</string>
+-    <string name="date_format">EEEE  d MMMM</string>
++    <string name="date_format">EEEE, d MMMM</string>
+     <string name="empty_title">No pictures yet</string>
+     <string name="empty_body">Put pictures in this folder on the TV with sync.sh or sync.ps1:</string>
+     <string name="settings_title">Photo screensaver</string>

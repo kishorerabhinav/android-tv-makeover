@@ -1,0 +1,50 @@
+PET PHOTO SCREENSAVER - FAMILY KIT
+==================================
+
+Your pet's pictures rotate on the TV, one a minute, with a big clock, the date and the
+temperature where you are. It starts by itself after 5 minutes of not using the TV.
+Press any button to go back.
+
+WORKS WITH: Android TV or Google TV (TCL, iFFALCON, Sony, Philips, Xiaomi Mi TV,
+Chromecast with Google TV, etc.). It does NOT work on Samsung, LG, Fire TV or Apple TV.
+
+YOU NEED: a Windows laptop or PC on the same Wi-Fi as the TV. About 10 minutes.
+
+(For whoever prepares the kit: put PhotoScreensaver.apk in "files" and the pictures,
+1920x1080 JPG or PNG with simple names like 01-dusk.jpg, in "pictures". See the main README.)
+
+
+STEP 1 - Turn on Developer options on the TV (one time)
+  TV Settings > System > About > scroll to "Android TV OS build" (or "Build")
+  Press OK on it 7 times until it says "You are now a developer".
+
+STEP 2 - Turn on network debugging on the TV
+  TV Settings > System > Developer options >
+  switch ON "Network debugging" (some TVs: "Wireless debugging" or "ADB debugging").
+
+STEP 3 - Find the TV's address
+  TV Settings > Network & Internet > your Wi-Fi name > "IP address", e.g. 192.168.1.20
+  (If you turned on "Wireless debugging", use the "IP address & Port" shown on that
+  screen instead, e.g. 192.168.1.20:37123.)
+
+STEP 4 - Install
+  Unzip this folder on the laptop. Double-click  Install.bat
+  Type the TV's address and press Enter.
+  On the TV a box asks "Allow network debugging?" - tick "Always allow", choose Allow.
+  Wait about a minute. The pictures appear on the TV. Done!
+  (The first run downloads Google's free "platform-tools", about 7 MB.)
+  (If Windows says "Windows protected your PC", click "More info" > "Run anyway".)
+
+STEP 5 - Switch debugging off again (important for safety)
+  TV Settings > System > Developer options > switch OFF Network / Wireless debugging.
+
+
+TO REMOVE IT
+  Turn network debugging on again (step 2), double-click  Uninstall.bat , then switch
+  it off again. Your TV gets its old screensaver back. Nothing else on the TV is changed.
+
+GOOD TO KNOW
+  - The temperature uses the TV's rough location and the free Open-Meteo weather service.
+    Nothing else leaves the TV: no accounts, no ads, no tracking.
+  - Screensaver app: "Photos" (com.gathin.photodream), open-source photo-screensaver from
+    the Clean Your TV project (MIT licence), with the large clock patch from this repo.

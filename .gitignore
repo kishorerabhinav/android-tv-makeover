@@ -1,0 +1,10 @@
+platform-tools/
+backup/
+disabled-by-me.txt
+restore.bat
+remote-test-log.txt
+scenes/
+kit/files/*.apk
+kit/pictures/*
+!kit/pictures/.gitkeep
+__pycache__/
