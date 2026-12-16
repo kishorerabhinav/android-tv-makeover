@@ -55,6 +55,33 @@ git apply ..\android-tv-makeover\patches\photo-screensaver-ios-clock.patch
 
 Files changed: `res/layout/overlay.xml`, `Options.java`, `SettingsActivity.java`, `res/values/strings.xml`.
 
+### Optional: Wi-Fi and internet card
+
+A second patch, applied after the first, adds a small glass card under the clock with the TV's own connection:
+
+```powershell
+git apply ..\android-tv-makeover\patches\photo-screensaver-network-card.patch
+```
+
+![Screensaver with the Wi-Fi and internet card](../images/screensaver-network-card.png)
+
+- **Line 1:** signal bars, then `Wi-Fi · Excellent · 5 GHz · 780 Mbps` (or `Ethernet · Connected`);
+- **Line 2:** `Internet · Online · 11 ms`, with a green dot (amber while checking, red when offline);
+- refreshed every minute, only while the screensaver runs.
+
+**Privacy.** It never reads the Wi-Fi name, the TV's address or your public IP. The only request is Android's own
+connectivity check (`https://connectivitycheck.gstatic.com/generate_204`, an empty reply); the latency is the
+quickest of three tries on one kept-alive connection. It adds two permissions Android grants without asking,
+`ACCESS_WIFI_STATE` and `ACCESS_NETWORK_STATE`. There is no speed test: a real one downloads several MB each time.
+
+**Why not router insights?** Connected devices, total traffic and router uptime live behind the router's admin
+login. Reading them would mean storing the router password on the TV, and an ISP firmware update can break it
+silently. This card sticks to what the TV can measure about itself.
+
+Files: new `NetworkStatus.java`, `SignalBars.java`, `res/drawable/net_card.xml` and a unit test; changes to
+`Scene.java`, `Options.java`, `SettingsActivity.java` (an on-by-default switch), `overlay.xml`, `strings.xml` and
+`AndroidManifest.xml`.
+
 ## 5.3 Build, install and send the pictures
 
 ```powershell

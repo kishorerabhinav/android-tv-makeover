@@ -59,7 +59,7 @@ Only want the screensaver? Do steps 1, 2 (connect only), 5 and 7.
 docs/                  the guide, one page per step
 scripts/               connect, backup, disable-batch (with a protected list), check-tv, check-port,
                        remote-recorder.sh, make_pet_scenes.py
-patches/               the big-clock screensaver patch and the dock/grid launcher patch for Clean Your TV
+patches/               screensaver patches (big clock, Wi-Fi/internet card) and the dock/grid launcher patch
 theme/config.json      the Apple TV-style theme used on the home screen
 kit/                   the family installer (Install.bat / Uninstall.bat / READ ME FIRST.txt)
 examples/tcl-g07/      the exact 14 packages disabled on the TCL G07 board, with what each one does

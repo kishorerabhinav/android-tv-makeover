@@ -1,0 +1,490 @@
+diff --git a/addons/photo-screensaver/app/src/main/AndroidManifest.xml b/addons/photo-screensaver/app/src/main/AndroidManifest.xml
+index 5c4a230..803fecb 100644
+--- a/addons/photo-screensaver/app/src/main/AndroidManifest.xml
++++ b/addons/photo-screensaver/app/src/main/AndroidManifest.xml
+@@ -8,6 +8,11 @@
+          the TV's rough location, sent rounded to about 1 km to Open-Meteo. -->
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+     <uses-permission android:name="android.permission.INTERNET" />
++    <!-- Network option: the TV's own connection (signal, band, link speed). Read-only; the Wi-Fi name is never
++         read, which on Android 8+ would need the location permission anyway. -->
++    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
++    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+     <uses-feature android:name="android.hardware.location" android:required="false" />
+     <uses-feature android:name="android.hardware.location.network" android:required="false" />
+ 
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/NetworkStatus.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/NetworkStatus.java
+new file mode 100644
+index 0000000..e4f03aa
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/NetworkStatus.java
+@@ -0,0 +1,126 @@
++package com.gathin.photodream;
++
++import android.content.Context;
++import android.net.ConnectivityManager;
++import android.net.Network;
++import android.net.NetworkCapabilities;
++import android.net.wifi.WifiInfo;
++import android.net.wifi.WifiManager;
++
++import java.io.IOException;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.util.Locale;
++
++/**
++ * The network option: how the TV itself is connected (Wi-Fi signal, band and link speed, or Ethernet) and whether
++ * the internet answers, with the round trip. The Wi-Fi name and any address are never read or shown. The only
++ * request is Android's own connectivity check (generate_204, an empty reply), made while the screensaver runs.
++ */
++final class NetworkStatus {
++    static final long REFRESH_MS = 60_000L;
++    // HTTPS: apps targeting Android 9+ may not make plain-HTTP requests.
++    private static final String CHECK_URL = "https://connectivitycheck.gstatic.com/generate_204";
++    private static final int TIMEOUT_MS = 5_000;
++
++    private NetworkStatus() {}
++
++    /** What the TV's own connection looks like now; cheap, fine on the main thread. */
++    static final class Link {
++        final boolean connected, wifi, ethernet;
++        final int level;        // 0..4 signal bars, Wi-Fi only
++        final int frequencyMhz; // 0 when unknown
++        final int linkMbps;     // 0 when unknown
++
++        Link(boolean connected, boolean wifi, boolean ethernet, int level, int frequencyMhz, int linkMbps) {
++            this.connected = connected;
++            this.wifi = wifi;
++            this.ethernet = ethernet;
++            this.level = level;
++            this.frequencyMhz = frequencyMhz;
++            this.linkMbps = linkMbps;
++        }
++    }
++
++    @SuppressWarnings("deprecation")
++    static Link link(Context context) {
++        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
++        boolean wifi = false, ethernet = false;
++        if (cm != null) {
++            Network n = cm.getActiveNetwork();
++            NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
++            if (caps != null) {
++                wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
++                ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
++            }
++        }
++        if (!wifi) return new Link(ethernet, false, ethernet, 0, 0, 0);
++        WifiManager wm = context.getApplicationContext().getSystemService(WifiManager.class);
++        WifiInfo info = wm == null ? null : wm.getConnectionInfo();
++        if (info == null) return new Link(true, true, false, 0, 0, 0);
++        int level = WifiManager.calculateSignalLevel(info.getRssi(), 5);
++        return new Link(true, true, false, level, info.getFrequency(), Math.max(0, info.getLinkSpeed()));
++    }
++
++    /**
++     * The quickest of three round trips to the connectivity check, in ms, or -1 when it does not answer with 204.
++     * The connection is kept alive between tries, so the quickest one is the network's round trip rather than the
++     * TLS handshake. Blocking: call it off the main thread.
++     */
++    static int latencyMs() {
++        long best = Long.MAX_VALUE;
++        for (int i = 0; i < 3; i++) {
++            long start = System.nanoTime();
++            HttpURLConnection c = null;
++            try {
++                c = (HttpURLConnection) new URL(CHECK_URL).openConnection();
++                c.setConnectTimeout(TIMEOUT_MS);
++                c.setReadTimeout(TIMEOUT_MS);
++                c.setUseCaches(false);
++                c.setInstanceFollowRedirects(false);
++                if (c.getResponseCode() != 204) {   // a captive portal or a proxy in the way
++                    c.disconnect();
++                    return -1;
++                }
++                best = Math.min(best, (System.nanoTime() - start) / 1_000_000L);
++                c.getInputStream().close();          // empty body; closing it lets the next try reuse the connection
++            } catch (IOException e) {
++                if (c != null) c.disconnect();
++            }
++        }
++        return best == Long.MAX_VALUE ? -1 : (int) best;
++    }
++
++    static String quality(int level) {
++        if (level >= 4) return "Excellent";
++        if (level == 3) return "Good";
++        if (level == 2) return "Fair";
++        return "Weak";
++    }
++
++    static String band(int mhz) {
++        if (mhz >= 5925) return "6 GHz";
++        if (mhz >= 4900) return "5 GHz";
++        if (mhz >= 2400) return "2.4 GHz";
++        return "";
++    }
++
++    /** "Wi-Fi  ·  Excellent  ·  5 GHz  ·  433 Mbps", "Ethernet  ·  Connected" or "Not connected". */
++    static String linkLine(Link l) {
++        if (!l.connected) return "Not connected";
++        if (l.ethernet) return "Ethernet  ·  Connected";
++        StringBuilder s = new StringBuilder("Wi-Fi  ·  ").append(quality(l.level));
++        String b = band(l.frequencyMhz);
++        if (!b.isEmpty()) s.append("  ·  ").append(b);
++        if (l.linkMbps > 0) s.append("  ·  ").append(l.linkMbps).append(" Mbps");
++        return s.toString();
++    }
++
++    /** "Internet  ·  Online  ·  18 ms", "Internet  ·  Offline" or, before the first check, "Internet  ·  Checking". */
++    static String internetLine(Integer latencyMs) {
++        if (latencyMs == null) return "Internet  ·  Checking";
++        if (latencyMs < 0) return "Internet  ·  Offline";
++        return String.format(Locale.ROOT, "Internet  ·  Online  ·  %d ms", latencyMs);
++    }
++
++}
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+index 36c3a37..7d73a39 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+@@ -13,6 +13,8 @@ final class Options {
+     static final String SKY = "sky";
+     static final String PRINTS = "prints";
+     static final String WEATHER = "weather";
++    /** The Wi-Fi and internet card (NetworkStatus). */
++    static final String NETWORK = "network";
+     /** The town typed for the weather, as the geocoding named it, and where it is. */
+     static final String PLACE = "weather_place";
+     static final String LATITUDE = "weather_latitude";
+@@ -31,6 +33,7 @@ final class Options {
+     final boolean sky;
+     final boolean prints;
+     final boolean weather;
++    final boolean network;
+     /** "" when no town is set: then the weather uses the TV's own location. */
+     final String place;
+     final double latitude;
+@@ -48,6 +51,7 @@ final class Options {
+         sky = p.getBoolean(SKY, false);
+         prints = p.getBoolean(PRINTS, false);
+         weather = p.getBoolean(WEATHER, true);
++        network = p.getBoolean(NETWORK, true);
+         place = p.getString(PLACE, "");
+         latitude = p.getFloat(LATITUDE, 0f);
+         longitude = p.getFloat(LONGITUDE, 0f);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+index 48381df..3538fa2 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+@@ -39,6 +39,11 @@ final class Scene {
+     private final View bottomLine;
+     private final View bottomFade;
+     private final TextView weather;
++    private final View netCard;
++    private final SignalBars netBars;
++    private final TextView netLink, netDot, netInternet;
++    /** The last round trip in ms, -1 offline, null before the first check. */
++    private Integer latency;
+     private final Slides slides;
+     private final Prints prints;
+     private ExecutorService network;
+@@ -54,6 +59,7 @@ final class Scene {
+         }
+     };
+     private final Runnable refreshWeather = this::refreshWeather;
++    private final Runnable refreshNetwork = this::refreshNetwork;
+     private final Runnable hideBottomLine = () -> fadeBottomLine(0f, LINE_OUT_MS);
+ 
+     Scene(Context context) {
+@@ -76,6 +82,11 @@ final class Scene {
+         root.addView(overlay);
+         bottomLine = overlay.findViewById(R.id.bottomLine);
+         weather = overlay.findViewById(R.id.weather);
++        netCard = overlay.findViewById(R.id.netCard);
++        netBars = overlay.findViewById(R.id.netBars);
++        netLink = overlay.findViewById(R.id.netLink);
++        netDot = overlay.findViewById(R.id.netDot);
++        netInternet = overlay.findViewById(R.id.netInternet);
+         TextView caption = overlay.findViewById(R.id.caption);
+         View empty = overlay.findViewById(R.id.empty);
+         File dir = context.getExternalFilesDir(null);
+@@ -87,7 +98,7 @@ final class Scene {
+         overlay.findViewById(R.id.ampm).setVisibility(clockVisibility);
+         overlay.findViewById(R.id.date).setVisibility(clockVisibility);
+         weather.setVisibility(View.GONE);
+-        bottomLine.setVisibility(options.clock || options.weather ? View.VISIBLE : View.GONE);
++        bottomLine.setVisibility(options.clock || options.weather || options.network ? View.VISIBLE : View.GONE);
+         // In full-screen mode the pictures cover everything: a dark fade keeps the bottom line readable.
+         bottomFade = overlay.findViewById(R.id.bottomFade);
+         bottomFade.setVisibility(!options.prints && (options.clock || options.weather) ? View.VISIBLE : View.GONE);
+@@ -117,10 +128,9 @@ final class Scene {
+         if (slides != null) slides.start();
+         if (prints != null) prints.start();
+         handler.post(tick);
+-        if (options.weather) {
+-            network = Executors.newSingleThreadExecutor();
+-            handler.post(refreshWeather);
+-        }
++        if (options.weather || options.network) network = Executors.newSingleThreadExecutor();
++        if (options.weather) handler.post(refreshWeather);
++        if (options.network) handler.post(refreshNetwork);
+     }
+ 
+     void stop() {
+@@ -201,6 +211,42 @@ final class Scene {
+         }
+     }
+ 
++    /** The card from the TV's own connection now, and a fresh internet check; again every minute while it runs. */
++    private void refreshNetwork() {
++        if (!running) return;
++        handler.postDelayed(refreshNetwork, NetworkStatus.REFRESH_MS);
++        NetworkStatus.Link link = NetworkStatus.link(context);
++        showNetwork(link);
++        ExecutorService n = network;
++        if (n == null || !link.connected) {
++            latency = link.connected ? latency : -1;
++            showNetwork(link);
++            return;
++        }
++        try {
++            n.execute(() -> {
++                int ms = NetworkStatus.latencyMs();
++                handler.post(() -> {
++                    if (!running) return;
++                    latency = ms;
++                    showNetwork(link);
++                });
++            });
++        } catch (java.util.concurrent.RejectedExecutionException ignored) {
++            // Stopped meanwhile.
++        }
++    }
++
++    private void showNetwork(NetworkStatus.Link link) {
++        int lit = link.wifi ? Math.max(1, Math.min(4, link.level)) : (link.connected ? 4 : 0);
++        netBars.setLit(lit);
++        netLink.setText(NetworkStatus.linkLine(link));
++        netInternet.setText(NetworkStatus.internetLine(latency));
++        // Quiet colours: soft green when online, amber while checking, soft red when offline.
++        netDot.setTextColor(latency == null ? 0xCCE2B670 : latency < 0 ? 0xE6EC8074 : 0xE680CE9C);
++        netCard.setVisibility(View.VISIBLE);
++    }
++
+     private void showWeather(String text) {
+         weather.setText(text);
+         weather.setVisibility(View.VISIBLE);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+index f8d76e3..ab55587 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+@@ -64,6 +64,7 @@ public class SettingsActivity extends Activity {
+         list.addView(skySwitch);
+         weatherSwitch = toggle(Options.WEATHER, R.string.option_weather, this::weatherChanged);
+         list.addView(weatherSwitch);
++        list.addView(toggle(Options.NETWORK, R.string.option_network, null));
+ 
+         // A TV has no GPS, and Google's network location needs its own consent, so a typed town is the
+         // dependable way to the weather. A text field in this list is never reached with the D-pad on Google TV
+@@ -154,7 +155,8 @@ public class SettingsActivity extends Activity {
+         s.setText(label);
+         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+         s.setPadding(dp(8), dp(12), dp(8), dp(12));
+-        s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION) || key.equals(Options.CLOCK) || key.equals(Options.WEATHER)));
++        s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION) || key.equals(Options.CLOCK) || key.equals(Options.WEATHER)
++                || key.equals(Options.NETWORK)));
+         s.setOnCheckedChangeListener((button, value) -> {
+             preferences.edit().putBoolean(key, value).apply();
+             if (changed != null) changed.on(value);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SignalBars.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SignalBars.java
+new file mode 100644
+index 0000000..fbeb2eb
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SignalBars.java
+@@ -0,0 +1,35 @@
++package com.gathin.photodream;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.util.AttributeSet;
++import android.view.View;
++
++/** Four rising bars for the Wi-Fi signal, the lit ones bright and the rest faint. Drawn, so every TV font works. */
++public final class SignalBars extends View {
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF bar = new RectF();
++    private int lit;
++
++    public SignalBars(Context context) { super(context); }
++    public SignalBars(Context context, AttributeSet attrs) { super(context, attrs); }
++
++    void setLit(int lit) {
++        this.lit = Math.max(0, Math.min(4, lit));
++        invalidate();
++    }
++
++    @Override protected void onDraw(Canvas canvas) {
++        float w = getWidth(), h = getHeight();
++        float gap = w * 0.12f, bw = (w - gap * 3) / 4f, r = bw * 0.3f;
++        for (int i = 0; i < 4; i++) {
++            float bh = h * (0.35f + 0.65f * (i + 1) / 4f);
++            float x = i * (bw + gap);
++            bar.set(x, h - bh, x + bw, h);
++            paint.setColor(i < lit ? 0xF2FFFFFF : 0x40FFFFFF);
++            canvas.drawRoundRect(bar, r, r, paint);
++        }
++    }
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/drawable/net_card.xml b/addons/photo-screensaver/app/src/main/res/drawable/net_card.xml
+new file mode 100644
+index 0000000..a8a1885
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/res/drawable/net_card.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- The network card on the screensaver: a quiet dark glass panel with a hairline edge. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android">
++    <solid android:color="#59000000" />
++    <stroke android:width="1dp" android:color="#2EFFFFFF" />
++    <corners android:radius="14dp" />
++</shape>
+diff --git a/addons/photo-screensaver/app/src/main/res/layout/overlay.xml b/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
+index 09fe51d..17f0353 100644
+--- a/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
++++ b/addons/photo-screensaver/app/src/main/res/layout/overlay.xml
+@@ -133,5 +133,68 @@
+                 android:format24Hour=""
+                 android:textSize="1sp" />
+         </LinearLayout>
++
++        <!-- Network option: how the TV is connected, and whether the internet answers. No Wi-Fi name, no address. -->
++        <LinearLayout
++            android:id="@+id/netCard"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="6dp"
++            android:layout_marginTop="14dp"
++            android:paddingStart="18dp"
++            android:paddingEnd="22dp"
++            android:paddingTop="12dp"
++            android:paddingBottom="12dp"
++            android:background="@drawable/net_card"
++            android:orientation="vertical"
++            android:visibility="gone">
++
++            <LinearLayout
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal">
++
++                <com.gathin.photodream.SignalBars
++                    android:id="@+id/netBars"
++                    android:layout_width="18dp"
++                    android:layout_height="14dp"
++                    android:layout_marginEnd="12dp" />
++
++                <TextView
++                    android:id="@+id/netLink"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textColor="#E6FFFFFF"
++                    android:textSize="16sp"
++                    android:fontFamily="sans-serif" />
++            </LinearLayout>
++
++            <LinearLayout
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="6dp"
++                android:gravity="center_vertical"
++                android:orientation="horizontal">
++
++                <TextView
++                    android:id="@+id/netDot"
++                    android:layout_width="30dp"
++                    android:gravity="center_horizontal"
++                    android:layout_marginStart="-6dp"
++                    android:layout_height="wrap_content"
++                    android:text="\u25CF"
++                    android:textColor="#B3FFFFFF"
++                    android:textSize="13sp" />
++
++                <TextView
++                    android:id="@+id/netInternet"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:textColor="#E6FFFFFF"
++                    android:textSize="16sp"
++                    android:fontFamily="sans-serif" />
++            </LinearLayout>
++        </LinearLayout>
+     </LinearLayout>
+ </FrameLayout>
+diff --git a/addons/photo-screensaver/app/src/main/res/values/strings.xml b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+index 3a7fdda..9799056 100644
+--- a/addons/photo-screensaver/app/src/main/res/values/strings.xml
++++ b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+@@ -13,6 +13,7 @@
+     <string name="option_shuffle">Shuffle: a new random order every round</string>
+     <string name="option_prints">Three prints instead of full screen (no clips)</string>
+     <string name="option_sky">Sky that follows the time of day behind the prints</string>
++    <string name="option_network">Show the Wi-Fi and internet status (signal, speed, latency)</string>
+     <string name="option_weather">Show the weather (needs a town or the TV\'s location)</string>
+     <string name="weather_info">Uses the town typed below, or else the TV\'s rough location, and Open-Meteo. Off: nothing goes over the network.</string>
+     <string name="weather_place_hint">Town, with the country if the name is common</string>
+diff --git a/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/NetworkStatusTest.java b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/NetworkStatusTest.java
+new file mode 100644
+index 0000000..44d01a9
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/NetworkStatusTest.java
+@@ -0,0 +1,44 @@
++package com.gathin.photodream;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++public class NetworkStatusTest {
++    @Test public void bands() {
++        assertEquals("2.4 GHz", NetworkStatus.band(2437));
++        assertEquals("5 GHz", NetworkStatus.band(5180));
++        assertEquals("6 GHz", NetworkStatus.band(5955));
++        assertEquals("", NetworkStatus.band(0));
++    }
++
++    @Test public void quality() {
++        assertEquals("Excellent", NetworkStatus.quality(4));
++        assertEquals("Good", NetworkStatus.quality(3));
++        assertEquals("Fair", NetworkStatus.quality(2));
++        assertEquals("Weak", NetworkStatus.quality(1));
++        assertEquals("Weak", NetworkStatus.quality(0));
++    }
++
++    @Test public void wifiLine() {
++        NetworkStatus.Link l = new NetworkStatus.Link(true, true, false, 4, 5180, 433);
++        assertEquals("Wi-Fi  ·  Excellent  ·  5 GHz  ·  433 Mbps", NetworkStatus.linkLine(l));
++    }
++
++    @Test public void wifiLineWithoutSpeed() {
++        NetworkStatus.Link l = new NetworkStatus.Link(true, true, false, 2, 0, 0);
++        assertEquals("Wi-Fi  ·  Fair", NetworkStatus.linkLine(l));
++    }
++
++    @Test public void ethernetAndNone() {
++        assertEquals("Ethernet  ·  Connected",
++                NetworkStatus.linkLine(new NetworkStatus.Link(true, false, true, 0, 0, 0)));
++        assertEquals("Not connected", NetworkStatus.linkLine(new NetworkStatus.Link(false, false, false, 0, 0, 0)));
++    }
++
++    @Test public void internetLine() {
++        assertEquals("Internet  ·  Checking", NetworkStatus.internetLine(null));
++        assertEquals("Internet  ·  Offline", NetworkStatus.internetLine(-1));
++        assertEquals("Internet  ·  Online  ·  18 ms", NetworkStatus.internetLine(18));
++    }
++}
