@@ -1,0 +1,639 @@
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+index 7d73a39..c93a435 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Options.java
+@@ -15,6 +15,8 @@ final class Options {
+     static final String WEATHER = "weather";
+     /** The Wi-Fi and internet card (NetworkStatus). */
+     static final String NETWORK = "network";
++    /** Animations around the pet that follow the temperature (WeatherFx); need the weather. */
++    static final String EFFECTS = "effects";
+     /** The town typed for the weather, as the geocoding named it, and where it is. */
+     static final String PLACE = "weather_place";
+     static final String LATITUDE = "weather_latitude";
+@@ -34,6 +36,7 @@ final class Options {
+     final boolean prints;
+     final boolean weather;
+     final boolean network;
++    final boolean effects;
+     /** "" when no town is set: then the weather uses the TV's own location. */
+     final String place;
+     final double latitude;
+@@ -52,6 +55,7 @@ final class Options {
+         prints = p.getBoolean(PRINTS, false);
+         weather = p.getBoolean(WEATHER, true);
+         network = p.getBoolean(NETWORK, true);
++        effects = p.getBoolean(EFFECTS, true);
+         place = p.getString(PLACE, "");
+         latitude = p.getFloat(LATITUDE, 0f);
+         longitude = p.getFloat(LONGITUDE, 0f);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+index 3538fa2..4d79d35 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/Scene.java
+@@ -2,6 +2,7 @@ package com.gathin.photodream;
+ 
+ import android.animation.AnimatorSet;
+ import android.animation.ObjectAnimator;
++import android.app.Activity;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.graphics.Color;
+@@ -40,6 +41,9 @@ final class Scene {
+     private final View bottomFade;
+     private final TextView weather;
+     private final View netCard;
++    private final WeatherFx fx;
++    /** A temperature passed to the slideshow for a preview (--ei fx_temp N): then the weather does not change it. */
++    private final boolean fxPinned;
+     private final SignalBars netBars;
+     private final TextView netLink, netDot, netInternet;
+     /** The last round trip in ms, -1 offline, null before the first check. */
+@@ -78,6 +82,21 @@ final class Scene {
+         FrameLayout stage = new FrameLayout(context);
+         root.addView(stage, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        // Between the pictures and the clock: the animations around the pet.
++        int pinned = context instanceof Activity
++                ? ((Activity) context).getIntent().getIntExtra("fx_temp", Integer.MIN_VALUE) : Integer.MIN_VALUE;
++        if (options.effects && (options.weather || pinned != Integer.MIN_VALUE)) {
++            fx = new WeatherFx(context);
++            root.addView(fx, new FrameLayout.LayoutParams(
++                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++            if (pinned != Integer.MIN_VALUE) fx.setTemperature(pinned);
++            int hour = context instanceof Activity
++                    ? ((Activity) context).getIntent().getIntExtra("fx_hour", -1) : -1;
++            if (hour >= 0 && hour < 24) fx.pinHour(hour);
++        } else {
++            fx = null;
++        }
++        fxPinned = pinned != Integer.MIN_VALUE;
+         View overlay = LayoutInflater.from(context).inflate(R.layout.overlay, root, false);
+         root.addView(overlay);
+         bottomLine = overlay.findViewById(R.id.bottomLine);
+@@ -128,6 +147,7 @@ final class Scene {
+         if (slides != null) slides.start();
+         if (prints != null) prints.start();
+         handler.post(tick);
++        if (fx != null) fx.start();
+         if (options.weather || options.network) network = Executors.newSingleThreadExecutor();
+         if (options.weather) handler.post(refreshWeather);
+         if (options.network) handler.post(refreshNetwork);
+@@ -137,6 +157,7 @@ final class Scene {
+         running = false;
+         handler.removeCallbacksAndMessages(null);
+         if (lineFade != null) lineFade.cancel();
++        if (fx != null) fx.stop();
+         if (network != null) network.shutdownNow();
+         network = null;
+         if (slides != null) slides.stop();
+@@ -248,6 +269,10 @@ final class Scene {
+     }
+ 
+     private void showWeather(String text) {
++        if (fx != null && !fxPinned) {
++            Integer celsius = WeatherFx.parseTemperature(text);
++            if (celsius != null) fx.setTemperature(celsius);
++        }
+         weather.setText(text);
+         weather.setVisibility(View.VISIBLE);
+     }
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+index ab55587..8f92de9 100644
+--- a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/SettingsActivity.java
+@@ -65,6 +65,7 @@ public class SettingsActivity extends Activity {
+         weatherSwitch = toggle(Options.WEATHER, R.string.option_weather, this::weatherChanged);
+         list.addView(weatherSwitch);
+         list.addView(toggle(Options.NETWORK, R.string.option_network, null));
++        list.addView(toggle(Options.EFFECTS, R.string.option_effects, null));
+ 
+         // A TV has no GPS, and Google's network location needs its own consent, so a typed town is the
+         // dependable way to the weather. A text field in this list is never reached with the D-pad on Google TV
+@@ -156,7 +157,7 @@ public class SettingsActivity extends Activity {
+         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+         s.setPadding(dp(8), dp(12), dp(8), dp(12));
+         s.setChecked(preferences.getBoolean(key, key.equals(Options.ANIMATION) || key.equals(Options.CLOCK) || key.equals(Options.WEATHER)
+-                || key.equals(Options.NETWORK)));
++                || key.equals(Options.NETWORK) || key.equals(Options.EFFECTS)));
+         s.setOnCheckedChangeListener((button, value) -> {
+             preferences.edit().putBoolean(key, value).apply();
+             if (changed != null) changed.on(value);
+diff --git a/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/WeatherFx.java b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/WeatherFx.java
+new file mode 100644
+index 0000000..5ff3b98
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/main/java/com/gathin/photodream/WeatherFx.java
+@@ -0,0 +1,449 @@
++package com.gathin.photodream;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RadialGradient;
++import android.graphics.Shader;
++import android.os.SystemClock;
++import android.view.View;
++
++import java.util.Calendar;
++import java.util.Random;
++
++/**
++ * The effects option: a particle layer over the right part of the picture, where the pet stands, chosen by the
++ * temperature: snow when it is cold, leaves when it is cool, fireflies when it is mild, sun motes when it is warm,
++ * embers when it is hot. The time of day shades it: a moonlit glow and slower particles at night, a rose-gold glow
++ * at dawn, an amber one at dusk; by day the fireflies become drifting seeds, and sun motes need the sun (at night
++ * they become warm fireflies).
++ *
++ * Every particle has a depth: far ones are small, slow and faint, near ones big, fast and haloed, so the layer has
++ * parallax. A slow wind with gusts pushes snow, leaves, seeds and embers together. Drawn on the canvas with plain
++ * circles, paths and cached gradients, only while the scene runs.
++ */
++final class WeatherFx extends View {
++
++    enum Mode { NONE, SNOW, LEAVES, FIREFLIES, MOTES, EMBERS, SEEDS }
++
++    enum Phase { NIGHT, DAWN, DAY, DUSK }
++
++    /** The mode for a temperature in °C. */
++    static Mode forTemperature(int celsius) {
++        if (celsius < 8) return Mode.SNOW;
++        if (celsius <= 15) return Mode.LEAVES;
++        if (celsius <= 24) return Mode.FIREFLIES;
++        if (celsius <= 31) return Mode.MOTES;
++        return Mode.EMBERS;
++    }
++
++    /** The part of the day for an hour, 0 to 23. */
++    static Phase forHour(int hour) {
++        if (hour >= 20 || hour < 5) return Phase.NIGHT;
++        if (hour < 8) return Phase.DAWN;
++        if (hour < 17) return Phase.DAY;
++        return Phase.DUSK;
++    }
++
++    /** What is drawn for the temperature's mode at this part of the day. */
++    static Mode look(Mode byTemperature, Phase phase) {
++        if (byTemperature == Mode.FIREFLIES && phase == Phase.DAY) return Mode.SEEDS;
++        if (byTemperature == Mode.MOTES && phase == Phase.NIGHT) return Mode.FIREFLIES;
++        return byTemperature;
++    }
++
++    /** "13°  ☾" → 13; null when the text has no temperature. */
++    static Integer parseTemperature(String weatherText) {
++        if (weatherText == null) return null;
++        int degree = weatherText.indexOf('°');
++        if (degree <= 0) return null;
++        try {
++            return Integer.parseInt(weatherText.substring(0, degree).trim());
++        } catch (NumberFormatException e) {
++            return null;
++        }
++    }
++
++    /** Where the particles live: the right part of the screen, faded in from its left edge (the clock's side). */
++    private static final float LEFT = 0.36f, FADE_TO = 0.52f;
++
++    private static final class P {
++        float x, y, px, py, vx, vy, size, phase, spin, angle, alpha, z;
++        int color;
++    }
++
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Path path = new Path();
++    private final Random random = new Random();
++    private final float dp;
++
++    /** What is drawn now: look(byTemperature, phase). */
++    private Mode mode = Mode.NONE;
++    private Mode byTemperature = Mode.NONE;
++    private Phase phase = forHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY));
++    private int pinnedHour = -1;
++    private long phaseCheckedAt;
++
++    private P[] particles = new P[0];
++    private boolean running;
++    private long last;
++    /** 0 → 1 over two seconds whenever the mode changes, so nothing pops in. */
++    private float fadeIn;
++    /** The wind now, in px per second; it swells into a gust every few seconds. */
++    private float wind;
++
++    // Cached gradients, rebuilt only when the size or the phase changes.
++    private RadialGradient sky, warm, heat;
++    private LinearGradient ray;
++    private Phase cachePhase;
++    private int cacheW, cacheH;
++
++    WeatherFx(Context context) {
++        super(context);
++        dp = context.getResources().getDisplayMetrics().density;
++        setWillNotDraw(false);
++        line.setStrokeCap(Paint.Cap.ROUND);
++    }
++
++    void setTemperature(int celsius) {
++        setMode(forTemperature(celsius));
++    }
++
++    void setMode(Mode m) {
++        byTemperature = m;
++        apply();
++    }
++
++    /** For a preview: draw as if it were this hour, whatever the clock says. */
++    void pinHour(int hour) {
++        pinnedHour = hour;
++        phase = forHour(hour);
++        apply();
++    }
++
++    void start() {
++        running = true;
++        last = SystemClock.uptimeMillis();
++        invalidate();
++    }
++
++    void stop() {
++        running = false;
++    }
++
++    private void apply() {
++        Mode l = look(byTemperature, phase);
++        if (l != mode) {
++            mode = l;
++            particles = new P[0];   // made on the next frame, when the size is known
++            fadeIn = 0f;
++        }
++        invalidate();
++    }
++
++    private boolean night() { return phase == Phase.NIGHT; }
++
++    private int count() {
++        switch (mode) {
++            case SNOW: return 120;
++            case LEAVES: return 30;
++            case FIREFLIES: return 44;
++            case SEEDS: return 34;
++            case MOTES: return 70;
++            case EMBERS: return 80;
++            default: return 0;
++        }
++    }
++
++    /** Depth, 0.45 (far) to 1.6 (near), weighted towards far so the near ones stay special. */
++    private float depth() {
++        float r = random.nextFloat();
++        return 0.45f + 1.15f * r * r;
++    }
++
++    private void spawn(P p, boolean anywhere) {
++        float w = getWidth(), h = getHeight();
++        p.z = depth();
++        p.x = w * (LEFT + random.nextFloat() * (1 - LEFT));
++        p.phase = random.nextFloat() * 6.283f;
++        p.angle = random.nextFloat() * 360f;
++        p.vx = 0;
++        switch (mode) {
++            case SNOW:
++                p.size = (1.3f + random.nextFloat() * 1.6f) * dp * p.z;
++                p.vy = (30 + random.nextFloat() * 30) * dp * p.z;
++                p.alpha = Math.min(1f, 0.35f + 0.4f * p.z);
++                p.y = anywhere ? random.nextFloat() * h : -12 * dp;
++                p.color = night() ? 0xFFD6E2FF : 0xFFFFFFFF;   // moonlit at night
++                break;
++            case LEAVES: {
++                p.size = (7 + random.nextFloat() * 5) * dp * p.z;
++                p.vy = (34 + random.nextFloat() * 26) * dp * p.z;
++                p.spin = (random.nextBoolean() ? 1 : -1) * (50 + random.nextFloat() * 110);
++                p.alpha = Math.min(1f, 0.55f + 0.3f * p.z);
++                p.y = anywhere ? random.nextFloat() * h : -30 * dp;
++                int[] autumn = {0xFFE0913A, 0xFFC4552B, 0xFFEDB847, 0xFFA63E24, 0xFFD87A2C, 0xFF8C6A2A};
++                p.color = autumn[random.nextInt(autumn.length)];
++                if (night()) p.color = shade(p.color, 0.72f);   // the same leaves, in moonlight
++                break;
++            }
++            case FIREFLIES:
++                p.size = (1.8f + random.nextFloat() * 1.2f) * dp * p.z;
++                p.y = h * (0.2f + random.nextFloat() * 0.78f);
++                p.vx = (random.nextFloat() * 2 - 1) * 14 * dp;
++                p.vy = (random.nextFloat() * 2 - 1) * 10 * dp;
++                p.color = byTemperature == Mode.MOTES ? 0xFFFFC97A : 0xFFE4F77A;   // warm night: amber fireflies
++                break;
++            case SEEDS:
++                p.size = (2.2f + random.nextFloat() * 1.4f) * dp * p.z;
++                p.vx = (14 + random.nextFloat() * 18) * dp * p.z;
++                p.vy = -(6 + random.nextFloat() * 12) * dp * p.z;
++                if (!anywhere) p.x = w * LEFT - 10 * dp;
++                p.y = anywhere ? h * (0.1f + random.nextFloat() * 0.85f) : h * (0.35f + random.nextFloat() * 0.6f);
++                p.color = 0xFFFFFFFF;
++                break;
++            case MOTES:
++                p.size = (1.2f + random.nextFloat() * 1.6f) * dp * p.z;
++                p.vy = -(10 + random.nextFloat() * 16) * dp * p.z;
++                p.y = anywhere ? random.nextFloat() * h : h + 12 * dp;
++                p.color = random.nextInt(4) == 0 ? 0xFFFFFFFF : 0xFFFFDC96;
++                break;
++            case EMBERS: {
++                p.size = (1.3f + random.nextFloat() * 1.6f) * dp * p.z;
++                p.vy = -(50 + random.nextFloat() * 70) * dp * p.z;
++                p.y = anywhere ? h * (0.3f + random.nextFloat() * 0.7f) : h + 12 * dp;
++                int[] fire = {0xFFFF8A3D, 0xFFFFB861, 0xFFFF5E3A, 0xFFFFD27A};
++                p.color = fire[random.nextInt(fire.length)];
++                break;
++            }
++            default:
++                break;
++        }
++        p.px = p.x;
++        p.py = p.y;
++    }
++
++    private float edgeFade(float x) {
++        float k = (x / getWidth() - LEFT) / (FADE_TO - LEFT);
++        return Math.max(0f, Math.min(1f, k));
++    }
++
++    private static int shade(int color, float k) {
++        int r = (int) (((color >> 16) & 0xFF) * k), g = (int) (((color >> 8) & 0xFF) * k), b = (int) ((color & 0xFF) * k);
++        return 0xFF000000 | (r << 16) | (g << 8) | b;
++    }
++
++    private static int withAlpha(int color, float a) {
++        int al = (int) (Math.max(0f, Math.min(1f, a)) * 255);
++        return (color & 0x00FFFFFF) | (al << 24);
++    }
++
++    private void buildCaches(float w, float h) {
++        if (warm != null && cachePhase == phase && cacheW == (int) w && cacheH == (int) h) return;
++        cachePhase = phase;
++        cacheW = (int) w;
++        cacheH = (int) h;
++        if (phase == Phase.DAY) {
++            sky = null;
++        } else {
++            float cy = phase == Phase.NIGHT ? h * 0.05f : h;
++            int c = phase == Phase.NIGHT ? 0xFFB4C8FF : phase == Phase.DAWN ? 0xFFFFAA88 : 0xFFFF8C48;
++            sky = new RadialGradient(w * 0.8f, cy, h * 0.85f, c, c & 0x00FFFFFF, Shader.TileMode.CLAMP);
++        }
++        warm = new RadialGradient(w * 0.8f, h * 0.25f, h * 0.65f, 0xFFFFD27A, 0x00FFD27A, Shader.TileMode.CLAMP);
++        heat = new RadialGradient(w * 0.75f, h * 1.05f, h * 0.6f, 0xFFFF6A2A, 0x00FF6A2A, Shader.TileMode.CLAMP);
++        ray = new LinearGradient(0, 0, 0, h, 0xFFFFE6B0, 0x00FFE6B0, Shader.TileMode.CLAMP);
++    }
++
++    @Override protected void onDraw(Canvas canvas) {
++        if (mode == Mode.NONE || getWidth() == 0) return;
++        long now = SystemClock.uptimeMillis();
++        if (pinnedHour < 0 && now - phaseCheckedAt > 30_000L) {   // follow the clock through the evening
++            phaseCheckedAt = now;
++            Phase p = forHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY));
++            if (p != phase) {
++                phase = p;
++                apply();
++            }
++        }
++        if (particles.length != count()) {
++            particles = new P[count()];
++            for (int i = 0; i < particles.length; i++) {
++                particles[i] = new P();
++                spawn(particles[i], true);
++            }
++        }
++        float dt = Math.min(0.05f, (now - last) / 1000f) * (night() ? 0.8f : 1f);
++        last = now;
++        fadeIn = Math.min(1f, fadeIn + dt / 2f);
++        float t = now / 1000f;
++        float w = getWidth(), h = getHeight();
++        buildCaches(w, h);
++
++        // Wind: a slow sway plus a gust that swells every ~9 seconds.
++        float gust = (float) Math.pow(Math.max(0, Math.sin(t * 0.7f)), 6);
++        wind = (float) (Math.sin(t * 0.23f) * 14 + gust * 70) * dp;
++
++        drawBackdrop(canvas, w, h, t);
++
++        for (P p : particles) {
++            p.px = p.x;
++            p.py = p.y;
++            switch (mode) {
++                case SNOW:
++                    p.y += p.vy * dt;
++                    p.x += ((float) Math.sin(t * 0.9f + p.phase) * 16 * dp + wind) * p.z * dt;
++                    if (p.y > h + 12 * dp || p.x > w + 20 * dp) spawn(p, false);
++                    if (p.z > 1.2f) dot(canvas, p.x, p.y, p.size * 3f, p.color, p.alpha * 0.18f);
++                    dot(canvas, p.x, p.y, p.size, p.color, p.alpha);
++                    break;
++                case LEAVES:
++                    p.y += p.vy * dt;
++                    p.x += ((float) Math.sin(t * 1.2f + p.phase) * 40 * dp + wind * 1.4f) * p.z * dt;
++                    p.angle += p.spin * (1 + gust * 2) * dt;
++                    if (p.y > h + 30 * dp || p.x > w + 30 * dp) spawn(p, false);
++                    leaf(canvas, p);
++                    break;
++                case FIREFLIES: {
++                    p.x += (p.vx + (float) Math.sin(t * 0.7f + p.phase) * 18 * dp) * dt;
++                    p.y += (p.vy + (float) Math.cos(t * 0.5f + p.phase * 1.3f) * 14 * dp) * dt;
++                    if (p.x < w * LEFT || p.x > w || p.y < h * 0.12f || p.y > h) spawn(p, true);
++                    // A slow breathing glow, with a quick bright flash now and then.
++                    float s = (float) Math.sin(t * 1.6f + p.phase * 3);
++                    float pulse = 0.25f + 0.55f * (0.5f + 0.5f * s) + (s > 0.97f ? 0.5f : 0f);
++                    dot(canvas, p.x, p.y, p.size * 9f, p.color, pulse * 0.14f);
++                    dot(canvas, p.x, p.y, p.size * 3.5f, p.color, pulse * 0.35f);
++                    dot(canvas, p.x, p.y, p.size, 0xFFFFFFF0, Math.min(1f, pulse * 1.2f));
++                    break;
++                }
++                case SEEDS:
++                    p.x += (p.vx + wind * 0.8f) * dt;
++                    p.y += (p.vy + (float) Math.cos(t * 0.6f + p.phase) * 10 * dp) * dt;
++                    if (p.x > w + 20 * dp || p.y < -20 * dp) spawn(p, false);
++                    seed(canvas, p, t);
++                    break;
++                case MOTES: {
++                    p.y += p.vy * dt;
++                    p.x += (float) Math.sin(t * 0.4f + p.phase) * 8 * dp * dt;
++                    if (p.y < -12 * dp) spawn(p, false);
++                    float twinkle = 0.25f + 0.65f * (0.5f + 0.5f * (float) Math.sin(t * 1.9f + p.phase * 2));
++                    dot(canvas, p.x, p.y, p.size * 5f, p.color, twinkle * 0.2f);
++                    dot(canvas, p.x, p.y, p.size, p.color, twinkle);
++                    break;
++                }
++                case EMBERS: {
++                    p.y += p.vy * dt;
++                    p.x += ((float) Math.sin(t * 2.6f + p.phase) * 26 * dp + wind * 0.6f) * dt;
++                    if (p.y < -12 * dp) spawn(p, false);
++                    float life = Math.max(0f, Math.min(1f, p.y / h * 1.3f));   // cools as it rises
++                    float flicker = 0.6f + 0.4f * (float) Math.sin(t * 11f + p.phase * 5);
++                    float a = life * flicker;
++                    // A short glowing trail behind it.
++                    float e = edgeFade(p.x) * fadeIn;
++                    if (a * e > 0.01f) {
++                        line.setStrokeWidth(p.size * 1.1f);
++                        line.setColor(withAlpha(p.color, a * e * 0.45f));
++                        canvas.drawLine(p.x, p.y, p.x - (p.x - p.px) * 4, p.y - (p.y - p.py) * 4, line);
++                    }
++                    dot(canvas, p.x, p.y, p.size * 4.5f, p.color, a * 0.3f);
++                    dot(canvas, p.x, p.y, p.size, 0xFFFFE9C0, a);
++                    break;
++                }
++                default:
++                    break;
++            }
++        }
++        if (running) postInvalidateOnAnimation();
++    }
++
++    /** The light behind the particles: the part of the day's glow, sun rays for motes and seeds, heat for embers. */
++    private void drawBackdrop(Canvas canvas, float w, float h, float t) {
++        if (sky != null) {
++            float base = night() ? 0.13f : 0.2f;
++            glow.setShader(sky);
++            glow.setAlpha((int) ((base + 0.04f * (float) Math.sin(t * 0.4f)) * fadeIn * 255));
++            canvas.drawRect(w * LEFT, 0, w, h, glow);
++        }
++        if (mode == Mode.MOTES || mode == Mode.SEEDS) {
++            float base = mode == Mode.MOTES ? 0.24f : 0.12f;
++            glow.setShader(warm);
++            glow.setAlpha((int) ((base + 0.06f * (float) Math.sin(t * 0.6f)) * fadeIn * 255));
++            canvas.drawRect(w * LEFT, 0, w, h, glow);
++            // Slow sun rays fanning down from the top right.
++            glow.setShader(ray);
++            for (int i = 0; i < 4; i++) {
++                float sway = (float) Math.sin(t * 0.15f + i * 1.7f) * 0.03f;
++                float a = (0.07f + 0.04f * (float) Math.sin(t * 0.5f + i * 2.1f)) * fadeIn;
++                glow.setAlpha((int) (a * 255));
++                float x0 = w * (0.62f + i * 0.09f), spread = w * (0.05f + 0.02f * i), drift = w * (0.12f - sway);
++                path.reset();
++                path.moveTo(x0 - spread * 0.15f, 0);
++                path.lineTo(x0 + spread * 0.15f, 0);
++                path.lineTo(x0 - drift + spread, h);
++                path.lineTo(x0 - drift - spread, h);
++                path.close();
++                canvas.drawPath(path, glow);
++            }
++        }
++        if (mode == Mode.EMBERS) {
++            glow.setShader(heat);
++            glow.setAlpha((int) ((0.3f + 0.1f * (float) Math.sin(t * 2.3f) + 0.05f * (float) Math.sin(t * 7.1f))
++                    * fadeIn * 255));
++            canvas.drawRect(w * LEFT, h * 0.4f, w, h, glow);
++        }
++    }
++
++    private void dot(Canvas c, float x, float y, float r, int color, float a) {
++        a *= edgeFade(x) * fadeIn;
++        if (a <= 0.01f) return;
++        paint.setColor(withAlpha(color, a));
++        c.drawCircle(x, y, r, paint);
++    }
++
++    /** A pointed leaf with a midrib, flipping as it spins: lit on one side, shaded on the other. */
++    private void leaf(Canvas c, P p) {
++        float a = p.alpha * edgeFade(p.x) * fadeIn;
++        if (a <= 0.01f) return;
++        float flip = 0.25f + 0.75f * Math.abs((float) Math.cos(Math.toRadians(p.angle * 1.6f)));
++        float len = p.size * 1.4f, wid = p.size * 0.6f * flip;
++        c.save();
++        c.translate(p.x, p.y);
++        c.rotate(p.angle);
++        path.reset();
++        path.moveTo(-len, 0);
++        path.quadTo(-len * 0.2f, -wid * 1.6f, len, 0);
++        path.quadTo(-len * 0.2f, wid * 1.6f, -len, 0);
++        path.close();
++        paint.setColor(withAlpha(flip > 0.6f ? p.color : shade(p.color, 0.78f), a));
++        c.drawPath(path, paint);
++        line.setStrokeWidth(Math.max(1f, p.size * 0.1f));
++        line.setColor(withAlpha(0xFF3A1E0E, a * 0.55f));
++        c.drawLine(-len * 1.25f, 0, len * 0.85f, 0, line);   // the stem runs past the base
++        c.restore();
++    }
++
++    /** A dandelion seed: a soft tuft on a thin stalk, tilting in the wind. */
++    private void seed(Canvas c, P p, float t) {
++        float a = edgeFade(p.x) * fadeIn * Math.min(1f, 0.45f + 0.35f * p.z);
++        if (a <= 0.01f) return;
++        float tilt = (float) Math.sin(t * 1.3f + p.phase) * 18 + wind / dp * 0.3f;
++        c.save();
++        c.translate(p.x, p.y);
++        c.rotate(tilt);
++        line.setStrokeWidth(Math.max(1f, dp * 0.5f * p.z));
++        line.setColor(withAlpha(0xFFFFFFFF, a * 0.6f));
++        c.drawLine(0, 0, 0, p.size * 3.2f, line);
++        float r = p.size * 2.4f;
++        for (int i = 0; i < 7; i++) {
++            double ang = Math.toRadians(-90 + (i - 3) * 22);
++            c.drawLine(0, 0, (float) Math.cos(ang) * r, (float) Math.sin(ang) * r, line);
++        }
++        paint.setColor(withAlpha(0xFFFFFFFF, a * 0.25f));
++        c.drawCircle(0, -p.size * 1.2f, p.size * 2.6f, paint);
++        c.restore();
++    }
++}
+diff --git a/addons/photo-screensaver/app/src/main/res/values/strings.xml b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+index 9799056..5a1c984 100644
+--- a/addons/photo-screensaver/app/src/main/res/values/strings.xml
++++ b/addons/photo-screensaver/app/src/main/res/values/strings.xml
+@@ -13,6 +13,7 @@
+     <string name="option_shuffle">Shuffle: a new random order every round</string>
+     <string name="option_prints">Three prints instead of full screen (no clips)</string>
+     <string name="option_sky">Sky that follows the time of day behind the prints</string>
++    <string name="option_effects">Animate around the pet with the temperature (snow, leaves, fireflies, sun, embers)</string>
+     <string name="option_network">Show the Wi-Fi and internet status (signal, speed, latency)</string>
+     <string name="option_weather">Show the weather (needs a town or the TV\'s location)</string>
+     <string name="weather_info">Uses the town typed below, or else the TV\'s rough location, and Open-Meteo. Off: nothing goes over the network.</string>
+diff --git a/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/WeatherFxTest.java b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/WeatherFxTest.java
+new file mode 100644
+index 0000000..1eb6ed7
+--- /dev/null
++++ b/addons/photo-screensaver/app/src/test/java/com/gathin/photodream/WeatherFxTest.java
+@@ -0,0 +1,45 @@
++package com.gathin.photodream;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import org.junit.Test;
++
++public class WeatherFxTest {
++    @Test public void modes() {
++        assertEquals(WeatherFx.Mode.SNOW, WeatherFx.forTemperature(-5));
++        assertEquals(WeatherFx.Mode.SNOW, WeatherFx.forTemperature(7));
++        assertEquals(WeatherFx.Mode.LEAVES, WeatherFx.forTemperature(8));
++        assertEquals(WeatherFx.Mode.LEAVES, WeatherFx.forTemperature(15));
++        assertEquals(WeatherFx.Mode.FIREFLIES, WeatherFx.forTemperature(16));
++        assertEquals(WeatherFx.Mode.FIREFLIES, WeatherFx.forTemperature(24));
++        assertEquals(WeatherFx.Mode.MOTES, WeatherFx.forTemperature(25));
++        assertEquals(WeatherFx.Mode.MOTES, WeatherFx.forTemperature(31));
++        assertEquals(WeatherFx.Mode.EMBERS, WeatherFx.forTemperature(32));
++    }
++
++    @Test public void phases() {
++        assertEquals(WeatherFx.Phase.NIGHT, WeatherFx.forHour(23));
++        assertEquals(WeatherFx.Phase.NIGHT, WeatherFx.forHour(4));
++        assertEquals(WeatherFx.Phase.DAWN, WeatherFx.forHour(6));
++        assertEquals(WeatherFx.Phase.DAY, WeatherFx.forHour(12));
++        assertEquals(WeatherFx.Phase.DUSK, WeatherFx.forHour(18));
++        assertEquals(WeatherFx.Phase.NIGHT, WeatherFx.forHour(20));
++    }
++
++    @Test public void looks() {
++        assertEquals(WeatherFx.Mode.SEEDS, WeatherFx.look(WeatherFx.Mode.FIREFLIES, WeatherFx.Phase.DAY));
++        assertEquals(WeatherFx.Mode.FIREFLIES, WeatherFx.look(WeatherFx.Mode.FIREFLIES, WeatherFx.Phase.NIGHT));
++        assertEquals(WeatherFx.Mode.FIREFLIES, WeatherFx.look(WeatherFx.Mode.MOTES, WeatherFx.Phase.NIGHT));
++        assertEquals(WeatherFx.Mode.MOTES, WeatherFx.look(WeatherFx.Mode.MOTES, WeatherFx.Phase.DUSK));
++        assertEquals(WeatherFx.Mode.LEAVES, WeatherFx.look(WeatherFx.Mode.LEAVES, WeatherFx.Phase.NIGHT));
++    }
++
++    @Test public void parse() {
++        assertEquals(Integer.valueOf(13), WeatherFx.parseTemperature("13°  ☾"));
++        assertEquals(Integer.valueOf(-2), WeatherFx.parseTemperature("-2°  ❄"));
++        assertNull(WeatherFx.parseTemperature(""));
++        assertNull(WeatherFx.parseTemperature(null));
++        assertNull(WeatherFx.parseTemperature("n/a"));
++    }
++}

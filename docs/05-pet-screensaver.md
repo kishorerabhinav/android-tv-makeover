@@ -82,6 +82,31 @@ Files: new `NetworkStatus.java`, `SignalBars.java`, `res/drawable/net_card.xml` 
 `Scene.java`, `Options.java`, `SettingsActivity.java` (an on-by-default switch), `overlay.xml`, `strings.xml` and
 `AndroidManifest.xml`.
 
+### Optional: animations that follow the weather and the time
+
+A third patch, applied after the network card, adds a particle layer around the pet:
+
+```powershell
+git apply ..\android-tv-makeover\patches\photo-screensaver-weather-effects.patch
+```
+
+![Six looks of the weather animations](../images/screensaver-weather-effects.jpg)
+
+| Temperature | Effect |
+|---|---|
+| below 8° | snow |
+| 8–15° | autumn leaves, spinning and flipping |
+| 16–24° | fireflies (drifting dandelion seeds by day) |
+| 25–31° | sun motes and slow sun rays (amber fireflies at night) |
+| 32° and above | rising embers with trails and a heat glow |
+
+The time of day shades it: a moonlit glow and slower particles at night (8 pm–5 am), rose-gold at dawn,
+amber at dusk. Particles have depth (near ones bigger, faster, haloed) and a shared wind with gusts. They stay on
+the right side and fade out before the clock. Measured on the TCL G07: 60 fps, 0 janky frames.
+
+An on-by-default switch in the screensaver's settings turns it off. To preview a look:
+`adb shell am start -n com.gathin.photodream/.SlideshowActivity --ei fx_temp 35 --ei fx_hour 18`.
+
 ## 5.3 Build, install and send the pictures
 
 ```powershell
