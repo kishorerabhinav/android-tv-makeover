@@ -7,6 +7,10 @@ promo apps, and a screensaver starring your pet, with an iOS-style clock and the
 All of it is done **from a Windows laptop over your home Wi-Fi**. No rooting, no factory reset and nothing
 uninstalled: every change can be undone, and the guide checks the TV after every step.
 
+[![Intro video: before vs after (click for the full 49-second video)](images/intro-preview.gif)](https://github.com/kishorerabhinav/android-tv-makeover/raw/main/media/intro.mp4)
+
+*Click the preview for the full 49-second intro video ([MP4](media/intro.mp4)).*
+
 | Home screen | Pet screensaver |
 |---|---|
 | ![Apple TV-style home screen](images/home-screen.png) | ![Screensaver with clock and temperature](images/screensaver-on-tv.png) |
